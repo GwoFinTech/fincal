@@ -1759,6 +1759,15 @@
       // 上游时钟稍快时时间戳会落在「未来」：算 0 天，不能说「-1 天前」。
       return days < 0 ? 0 : days;
     }
+    // Issue #158: 两个时间戳不是一回事——`estimate_as_of` 是「值最后变化」（写入端
+    // 只在数值变了才推它），`estimate_collected_at` 是「最后一次读到它」（快照表的
+    // max(captured_at)）。读者问的是后者：远季度几周不改数，同步每周都在成功，用
+    // 前一个会把 34 天说成「没更新」并把锅甩给同步。老行（快照表 2026-08-02 才有
+    // 数据）没有前一个，回落到后一个，不制造空白。
+    function estimateStamp(e) {
+      if (!e) return null;
+      return e.estimate_collected_at || e.estimate_as_of || null;
+    }
     function estimateIsStale(value, now) {
       const days = estimateAgeDays(value, now);
       return days != null && days >= ESTIMATE_STALE_DAYS;
@@ -1796,9 +1805,10 @@
       for (const e of rows || []) {
         if (!e) continue;
         if (e.eps_estimate == null && e.revenue_estimate == null) continue;
-        const days = estimateAgeDays(e.estimate_as_of, now);
+        const stamp = estimateStamp(e);
+        const days = estimateAgeDays(stamp, now);
         if (days == null) continue;
-        const d = new Date(e.estimate_as_of);
+        const d = new Date(stamp);
         stamps.push([days, d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate()]);
       }
       return stamps;
@@ -1921,7 +1931,7 @@
       compactSymbol, currenciesDiffer, currencyOf, comparisonShortNote,
       estimateSourceLabel, hasLongbridgeConsensus, disclosureConsensusNote,
       fqLabel, periodLabel,
-      estimateAgeDays, estimateIsStale, estimateAgeSuffix,
+      estimateAgeDays, estimateIsStale, estimateAgeSuffix, estimateStamp,
       estimateFreshnessNote, estimateStaleNote,
       estimateSnapshotNote, estimateSnapshotIsStale,
     };

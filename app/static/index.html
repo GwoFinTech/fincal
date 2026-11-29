@@ -810,9 +810,12 @@
               <!-- Issue #153: the expected column is a snapshot from the weekly
                    sync, but it looked exactly like a number fetched this morning.
                    Below the table (before the disclosure paragraph) the row's own
-                   `estimate_as_of` is spelled out as an age; past 8 days the same
-                   line turns warning-coloured and admits the sync has been failing. -->
-              <p v-if="estimateFreshnessNote(selectedEarning.estimate_as_of)" class="px-3 pb-1 text-[11px] leading-4" :style="estimateIsStale(selectedEarning.estimate_as_of) ? 'color:var(--warning);' : 'color:var(--text-muted);'">{{ estimateFreshnessNote(selectedEarning.estimate_as_of) }}</p>
+                   collection stamp is spelled out as an age; past 8 days the same
+                   line turns warning-coloured and admits the sync has been failing.
+                   Issue #158: that stamp is `estimateStamp()` — the snapshot
+                   table's `max(captured_at)`, i.e. when the estimate was last
+                   *read*, not `estimate_as_of` (when the number last *changed*). -->
+              <p v-if="estimateFreshnessNote(estimateStamp(selectedEarning))" class="px-3 pb-1 text-[11px] leading-4" :style="estimateIsStale(estimateStamp(selectedEarning)) ? 'color:var(--warning);' : 'color:var(--text-muted);'">{{ estimateFreshnessNote(estimateStamp(selectedEarning)) }}</p>
               <p class="px-3 pb-3 text-[11px] leading-4" style="color:var(--text-muted);">预期来源：{{ estimateSourceLabel(selectedEarning) }}。「较预期」需要两侧<strong style="color:var(--text-secondary);">都标明币种且相同</strong>：币种缺失、两币种不同，或双方都声明了会计口径而口径不同时显示「—」（数值仍按各自来源原样列出），避免把不同单位的两个数相减。EPS、营收、EBIT、净利润例外：当提供方自带的「一致预期 + 实际」同币种同口径时，用那一对（悬停可看币种与分析师数）；EBIT 与净利润没有 Longbridge 的实际值，只在提供方给出那一对时才有「较预期」。同比只基于已披露实际值，两侧币种或口径不一致时显示「不可比」（「—」不是数据缺失）。本期与上期的实际值沿用同一规则。</p>
             </div>
 

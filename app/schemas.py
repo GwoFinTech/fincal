@@ -108,6 +108,13 @@ class EarningItem(BaseModel):
     # they were missing from this model — hence absent from every /api/earnings
     # response, i.e. "is this estimate a months-old snapshot?" was unanswerable.
     estimate_as_of: datetime | None = None
+    # Issue #158: when the estimate was last *read* — ``MAX(captured_at)`` of the
+    # row's snapshots, attached at the read boundary. ``estimate_as_of`` above is
+    # when the number last *changed* (the writer only moves it on a revision), so
+    # a long-unrevised far quarter looked weeks older than it was and blamed a
+    # failing sync. ``None`` for rows older than the snapshots table (2026-08-02);
+    # readers fall back to ``estimate_as_of`` for those.
+    estimate_collected_at: datetime | None = None
     actual_source: str | None = None
     actual_as_of: datetime | None = None
     # Attribution of the estimate/actual pair (Issue #61): which currency and

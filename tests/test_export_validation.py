@@ -167,6 +167,7 @@ def test_export_csv_headers_include_provenance_and_consensus():
         "is_predicted": False,
         "date_source": "futu", "date_status": "reported",
         "estimate_source": "longbridge", "estimate_as_of": None,
+        "estimate_collected_at": None,
         "estimate_currency": "USD", "estimate_basis": None,
         "actual_source": "futu", "actual_as_of": None,
         "actual_currency": "USD", "actual_basis": None,

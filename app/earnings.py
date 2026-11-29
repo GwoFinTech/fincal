@@ -26,6 +26,31 @@ def __getattr__(name: str):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+#: Issue #158: one aggregate for the whole page. ``idx_estimate_snapshots_earning_time``
+#: covers ``(earning_id, captured_at DESC)``, so this is an index-only scan even
+#: for the unfiltered ~4k-row calendar window; a per-row correlated lookup would
+#: be one round-trip per event for a value most rows share (the ``#147`` rule).
+ESTIMATE_COLLECTED_SQL = (
+    "SELECT earning_id, MAX(captured_at) AS collected_at "
+    "FROM earnings_estimate_snapshots WHERE earning_id = ANY(%s) "
+    "GROUP BY earning_id"
+)
+
+
+def load_estimate_collected_at(cur, earning_ids) -> dict[int, object]:
+    """``{earning_id: max(snapshot captured_at)}`` for the ids on this page.
+
+    Runs on the caller's cursor so the page's rows and their snapshots come from
+    the same connection and transaction. Ids without a snapshot are simply absent
+    (the caller reads that as ``None``: pre-2026-08-02 rows never had one).
+    """
+    ids = sorted({int(i) for i in earning_ids if i is not None})
+    if not ids:
+        return {}
+    cur.execute(ESTIMATE_COLLECTED_SQL, (ids,))
+    return {row.get("earning_id"): row.get("collected_at") for row in cur.fetchall()}
+
+
 def fetch_earnings_from_db(
     symbols: list[str] | None = None,
     markets: list[str] | None = None,
@@ -83,6 +108,22 @@ def fetch_earnings_from_db(
             params,
         )
         rows = [dict(row) for row in cur.fetchall()]
+        collected = load_estimate_collected_at(
+            cur, [row.get("id") for row in rows])
+
+    # Issue #158: ``estimate_as_of`` says when the number *changed*, not when it
+    # was last *read* (Issue #73: the writer only moves it when the value moves).
+    # A far-quarter estimate that has not been revised for six weeks therefore
+    # looked six weeks stale even though last week's sync re-read it — and the
+    # panel blamed a failing sync for a provider that simply did not change its
+    # number. ``earnings_estimate_snapshots`` records one row per successful
+    # collection, so its ``max(captured_at)`` is the real collection time. Rows
+    # written before the snapshots table existed (2026-08-02) have none; they keep
+    # ``None`` and every reader falls back to ``estimate_as_of``.
+    for row in rows:
+        earning_id = row.get("id")
+        row["estimate_collected_at"] = (
+            collected.get(earning_id) if isinstance(earning_id, int) else None)
 
     # Issue #111: the read boundary is where "already disclosed" is decided for
     # every consumer at once.  ``date_status`` is written from the presence of an

@@ -176,10 +176,13 @@ class TemplateWiringTests(TestCase):
         cls.js = fc.read_app_js()
 
     def test_the_comparison_table_reads_its_own_timestamp(self):
+        # Issue #158: the panel ages `estimateStamp()` (the snapshot's
+        # captured_at, falling back to estimate_as_of), not the raw column.
         self.assertIn(
-            'v-if="estimateFreshnessNote(selectedEarning.estimate_as_of)"',
+            'v-if="estimateFreshnessNote(estimateStamp(selectedEarning))"',
             self.html,
         )
+        self.assertNotIn("estimateFreshnessNote(selectedEarning.estimate_as_of)", self.html)
 
     def test_the_consensus_block_ages_its_fetch_time(self):
         self.assertIn(

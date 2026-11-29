@@ -831,6 +831,8 @@ export interface components {
             estimate_source?: string | null;
             /** Estimate As Of */
             estimate_as_of?: string | null;
+            /** Estimate Collected At */
+            estimate_collected_at?: string | null;
             /** Actual Source */
             actual_source?: string | null;
             /** Actual As Of */

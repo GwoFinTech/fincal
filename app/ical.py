@@ -82,6 +82,11 @@ _LABELS = {
     # group as EPS, the feed printed only EPS. Same table, same mechanism.
     "revenue_estimate": {"en": "Revenue Est", "zh": "营收预期"},
     "revenue_actual": {"en": "Revenue Actual", "zh": "营收实际"},
+    # Issue #158: the estimate is a snapshot, and the feed printed it with no
+    # date at all — a subscriber could not tell a number re-read last week from
+    # one nobody has collected since August. Printed only for events that carry
+    # an estimate *and* a collection stamp.
+    "estimate_collected": {"en": "Estimate collected", "zh": "预期采集日期"},
     "predicted_warning": {"en": "⚠ Predicted date (not confirmed)",
                           "zh": "⚠ 预测日期（未经确认）"},
     "currency_unknown": {"en": "currency unknown", "zh": "币种未知"},
@@ -274,6 +279,30 @@ def _display_eps(value) -> str:
     quantum = Decimal(1).scaleb(-decimals)
     rounded = Decimal(amount).quantize(quantum, rounding=ROUND_HALF_UP)
     return f"{rounded:.{decimals}f}"
+
+
+def _estimate_collected_line(event: dict, title_lang: str = "en") -> str:
+    """``Estimate collected: 2026/11/8`` — only for an estimate that has a stamp (Issue #158).
+
+    The same source the panel reads: the row's last snapshot
+    (``estimate_collected_at``), falling back to the revision stamp
+    (``estimate_as_of``) for rows older than the snapshots table. A row with no
+    estimate, or with no stamp at all, adds no line — never a placeholder date.
+    """
+    if event.get("eps_estimate") is None and event.get("revenue_estimate") is None:
+        return ""
+    stamp = event.get("estimate_collected_at") or event.get("estimate_as_of")
+    if isinstance(stamp, str):
+        try:
+            stamp = datetime.fromisoformat(stamp)
+        except ValueError:
+            return ""
+    if isinstance(stamp, datetime):
+        stamp = stamp.date()
+    if not isinstance(stamp, date):
+        return ""
+    return _labelled("estimate_collected",
+                     f"{stamp.year}/{stamp.month}/{stamp.day}", title_lang)
 
 
 def _provider_pair_note(row, metrics: list[str], title_lang: str = "en") -> str:
@@ -609,6 +638,9 @@ def generate_ical(earnings: list[dict], user_email: str = "", title_lang: str = 
                                          None if unreleased else _display_eps(eps_actual),
                                          eps_actual_currency,
                                          title_lang),
+                      # Issue #158: the figures above are a snapshot; say when it
+                      # was collected, from the same stamp the panel ages.
+                      _estimate_collected_line(e, title_lang),
                       _provider_pair_note(e, paired_metrics, title_lang)
                       if paired_metrics and comparison_reason
                       else _comparability_note(comparison_reason, title_lang) if comparison_reason

@@ -108,6 +108,10 @@ def test_api_earning_decision_returns_404_for_missing_id():
 # ``EarningItem`` must come from a column or a ``consensus_*`` alias.
 COMPUTED_READ_PATH_FIELDS = {
     "comparison_unavailable_reason",
+    # Issue #158: ``MAX(captured_at)`` of the row's snapshots, attached by one
+    # grouped query on the read path — "when was this estimate last read", as
+    # opposed to the column's "when did the number last change".
+    "estimate_collected_at",
     # Issue #147: the read path attaches the provider-native EPS pair to rows whose
     # own pair is blocked by currency. Computed, not selected — hence listed here
     # rather than discovered from the schema.
@@ -174,6 +178,7 @@ def _full_row() -> dict:
         "is_predicted": False,
         "date_source": "futu", "date_status": "reported",
         "estimate_source": "longbridge", "estimate_as_of": "2026-07-20T08:03:13+08:00",
+        "estimate_collected_at": "2026-07-26T20:58:28+08:00",
         "actual_source": "futu", "actual_as_of": "2026-07-31T02:43:02+08:00",
         "estimate_currency": "USD", "estimate_basis": "consensus",
         "actual_currency": "USD", "actual_basis": "gaap",
