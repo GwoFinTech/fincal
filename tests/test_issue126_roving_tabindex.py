@@ -63,6 +63,8 @@ const initial = {
   cells: cells().length,
   zero_stops: zeroStops(),
   anchor: anchorKey(),
+  today_key: localYmd(new Date()),
+  today_visible: cells().some(c => c.isToday),
 };
 
 // The no-selection anchor is *today* whenever today is in the displayed month, and
@@ -162,9 +164,17 @@ class RovingTabindexTests(TestCase):
 
     def test_the_anchor_lands_on_today_before_anything_is_selected(self):
         out = _run_grid_probe()
-        # The probe pins the month to 2026-11-15; no selection exists yet, so the
-        # anchor is the first in-month day rather than an arbitrary cell.
-        self.assertTrue(out["initial"]["anchor"].startswith("2026-11-"))
+        # The probe pins the month to 2026-11-15. Before any selection the tab
+        # stop is *today* whenever today is one of the rendered cells — including
+        # a trailing day of the next month, which the 2026-11 grid shows from
+        # 2026-12-01 on. Otherwise it is the first in-month day. Asserting
+        # `startswith("2026-11-")` made this suite pass or fail depending on the
+        # calendar day it ran (red from 2026-12-01), not on the behaviour.
+        initial = out["initial"]
+        if initial["today_visible"]:
+            self.assertEqual(initial["anchor"], initial["today_key"])
+        else:
+            self.assertEqual(initial["anchor"], "2026-11-01")
 
     def test_arrow_keys_move_the_single_stop(self):
         out = _run_grid_probe()
