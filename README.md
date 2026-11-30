@@ -422,7 +422,7 @@ subscription.
 | `POST` | `/api/watchlist` | Yes | Add to watchlist |
 | `DELETE` | `/api/watchlist` | Yes | Remove from watchlist |
 | `GET` | `/api/search` | Yes | Search stocks (the earnings universe; one row per symbol) |
-| `GET` | `/api/export` | Yes | Export as CSV/JSON |
+| `GET` | `/api/export` | Yes | Export as CSV/JSON (`watchlistOnly=true` = the caller's watchlist, same scope as the calendar toggle) |
 | `GET` | `/api/popular` | Yes | Default popular stocks |
 | `GET` | `/ical/{token}` | No | iCal subscription feed |
 

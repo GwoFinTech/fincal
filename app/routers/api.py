@@ -220,6 +220,27 @@ def api_remove_watchlist(symbol: str, market: str = "US", user=Depends(get_curre
     return {"status": "removed"}
 
 
+def _watchlist_scope(user_id: int, *, context: str) -> tuple[list[str], list[str]]:
+    """The caller's own watchlist as ``(symbols, markets)`` for a scoped read.
+
+    One definition serves ``/api/earnings?watchlistOnly=true`` and
+    ``/api/export?watchlistOnly=true`` (Issue #159): the file a reader downloads
+    must come from the same symbol set as the grid they were looking at, not
+    from the default universe. Unservable stored rows are skipped, never raised
+    (Issue #108), and the caller decides what an empty scope means.
+    """
+    with db.db_cursor() as cur:
+        cur.execute(
+            "SELECT symbol, market FROM watchlist WHERE user_id = %s",
+            (user_id,),
+        )
+        rows = cur.fetchall()
+    resolved = resolve_stored_rows(rows, context=context)
+    symbols = [sym for sym, _ in resolved]
+    markets = list(dict.fromkeys(mkt for _, mkt in resolved))
+    return symbols, markets
+
+
 @router.get("/earnings", response_model=list[EarningItem])
 def api_earnings(
     start: date | None = None,
@@ -274,19 +295,13 @@ def api_earnings(
     # (Issue #72).
 
     if watchlistOnly:
-        with db.db_cursor() as cur:
-            cur.execute(
-                "SELECT symbol, market FROM watchlist WHERE user_id = %s",
-                (fincal_user["id"],),
-            )
-            wl = cur.fetchall()
         # A stored row that cannot be served is skipped (and logged once), never
         # raised: one legacy spelling used to 500 the whole view (Issue #108).
-        resolved = resolve_stored_rows(wl, context="GET /api/earnings?watchlistOnly=true")
-        if not resolved:
+        symbols, markets = _watchlist_scope(
+            fincal_user["id"], context="GET /api/earnings?watchlistOnly=true"
+        )
+        if not symbols:
             return []
-        symbols = [sym for sym, _ in resolved]
-        markets = list(dict.fromkeys(mkt for _, mkt in resolved))
         return fetch_earnings_from_db(symbols=symbols, markets=markets, start=start, end=end)
     else:
         def _fetch():
@@ -652,8 +667,43 @@ def api_search_stocks(q: str, user=Depends(get_current_user)):
     return results
 
 
+#: The canonical CSV column order, used only when an export has no rows.
+#: Must stay equal to the column order of a populated export (Issue #159 test).
+EXPORT_FALLBACK_FIELDS: tuple[str, ...] = (
+    "id", "symbol", "market", "company_name", "report_date", "report_type",
+    "fiscal_year", "fiscal_quarter", "eps_estimate", "eps_actual",
+    "revenue_estimate", "revenue_actual", "before_after", "updated_at",
+    "is_predicted", "date_source", "date_status", "estimate_source",
+    "estimate_as_of", "estimate_currency", "estimate_basis",
+    "actual_source", "actual_as_of", "actual_currency", "actual_basis",
+    "company_name_en", "consensus_currency", "consensus_eps_gaap",
+    "consensus_eps_adjusted", "consensus_revenue", "consensus_ebit",
+    "consensus_net_income", "consensus_normalized_net_income",
+    "consensus_fetched_at", "estimate_collected_at",
+    "comparison_unavailable_reason",
+    # Issue #147: provenance of the pair the beat/miss was computed from,
+    # when it came from the provider's own consensus instead of the
+    # row's estimate/actual columns.
+    "ebit_pair_estimate", "ebit_pair_actual", "ebit_pair_currency",
+    "ebit_pair_analysts", "ebit_pair_source",
+    "net_income_pair_estimate", "net_income_pair_actual",
+    "net_income_pair_currency", "net_income_pair_analysts",
+    "net_income_pair_source",
+    "eps_pair_estimate", "eps_pair_actual", "eps_pair_currency",
+    "eps_pair_analysts", "eps_pair_source",
+    "revenue_pair_estimate", "revenue_pair_actual", "revenue_pair_currency",
+    "revenue_pair_analysts", "revenue_pair_source",
+)
+
+
 @router.get("/export")
-def api_export(start: date, end: date, format: Literal["csv", "json"] = "csv", user=Depends(get_current_user)):
+def api_export(
+    start: date,
+    end: date,
+    format: Literal["csv", "json"] = "csv",
+    watchlistOnly: bool = False,
+    user=Depends(get_current_user),
+):
     """Export earnings data as CSV or JSON.
 
     Issue #127: `format` used to be a bare `str` with a single `== "json"` branch,
@@ -661,17 +711,36 @@ def api_export(start: date, end: date, format: Literal["csv", "json"] = "csv", u
     HTTP 200 — a typo produced a file with the wrong format and no signal at all.
     Declaring the enum makes FastAPI answer 422 and name the allowed values; the
     Content-Type below now follows the branch that actually ran.
+
+    Issue #159: the export ignored the calendar's scope, so with 「只看自选」 on
+    the screen showed 9 rows and the file held the whole 53-row universe. The
+    `watchlistOnly` flag now routes through the same watchlist read as
+    `/api/earnings`; it is a real boolean parameter, so a typo is a 422 instead
+    of another silent universe-wide download. An empty watchlist exports the
+    header-only file that was asked for — it never falls back to the universe.
     """
     from ..earnings import fetch_earnings_from_db
     from ..universe import popular_stocks
     from fastapi.responses import StreamingResponse
     import csv, io, json as json_mod
 
-    ensure_user(user["id"], user["email"], user["name"])
-    universe_us, universe_hk = popular_stocks()
-    symbols = universe_us + universe_hk
-    markets = ["US", "HK"]
-    data = fetch_earnings_from_db(symbols=symbols, markets=markets, start=start, end=end)
+    fincal_user = ensure_user(user["id"], user["email"], user["name"])
+    if watchlistOnly:
+        symbols, markets = _watchlist_scope(
+            fincal_user["id"], context="GET /api/export?watchlistOnly=true"
+        )
+        # `fetch_earnings_from_db` treats an empty symbol list as "no symbol
+        # filter", i.e. the whole table (and a whole-universe download from a
+        # stale universe cache otherwise). Short-circuit instead: 「我的」空就是空。
+        data = (
+            fetch_earnings_from_db(symbols=symbols, markets=markets, start=start, end=end)
+            if symbols else []
+        )
+    else:
+        universe_us, universe_hk = popular_stocks()
+        symbols = universe_us + universe_hk
+        markets = ["US", "HK"]
+        data = fetch_earnings_from_db(symbols=symbols, markets=markets, start=start, end=end)
 
     if format == "json":
         return data
@@ -697,31 +766,13 @@ def api_export(start: date, end: date, format: Literal["csv", "json"] = "csv", u
                 seen.add(k)
                 fields.append(k)
     if not fields:
-        fields = [
-            "symbol", "market", "company_name", "report_date", "report_type",
-            "fiscal_year", "fiscal_quarter", "before_after", "eps_estimate",
-            "eps_actual", "revenue_estimate", "revenue_actual", "is_predicted",
-            "date_source", "date_status", "estimate_source", "estimate_as_of",
-            "estimate_collected_at",
-            "estimate_currency", "estimate_basis", "actual_source", "actual_as_of",
-            "actual_currency", "actual_basis", "comparison_unavailable_reason",
-            "updated_at", "consensus_currency", "consensus_eps_gaap",
-            "consensus_eps_adjusted", "consensus_revenue", "consensus_ebit",
-            "consensus_net_income", "consensus_normalized_net_income",
-            "consensus_fetched_at",
-            # Issue #147: provenance of the EPS pair the beat/miss was computed from,
-            # when it came from the provider's own consensus instead of the row's
-            # estimate/actual columns.
-            "eps_pair_estimate", "eps_pair_actual", "eps_pair_currency",
-            "eps_pair_analysts", "eps_pair_source",
-            "revenue_pair_estimate", "revenue_pair_actual", "revenue_pair_currency",
-            "revenue_pair_analysts", "revenue_pair_source",
-            "ebit_pair_estimate", "ebit_pair_actual", "ebit_pair_currency",
-            "ebit_pair_analysts", "ebit_pair_source",
-            "net_income_pair_estimate", "net_income_pair_actual",
-            "net_income_pair_currency", "net_income_pair_analysts",
-            "net_income_pair_source",
-        ]
+        # The header of an empty export must be the same header a populated one
+        # has, or a reader who parses both gets two different column sets (and
+        # pandas silently mislabels the empty file). `EXPORT_FALLBACK_FIELDS`
+        # follows the row order `fetch_earnings_from_db` produces; the Issue #159
+        # test pins the two headers equal, so a new column cannot be added to one
+        # side only.
+        fields = list(EXPORT_FALLBACK_FIELDS)
     writer.writerow(fields)
     for r in data:
         writer.writerow([r.get(f) for f in fields])

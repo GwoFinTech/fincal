@@ -229,6 +229,13 @@ export interface paths {
          *     HTTP 200 — a typo produced a file with the wrong format and no signal at all.
          *     Declaring the enum makes FastAPI answer 422 and name the allowed values; the
          *     Content-Type below now follows the branch that actually ran.
+         *
+         *     Issue #159: the export ignored the calendar's scope, so with 「只看自选」 on
+         *     the screen showed 9 rows and the file held the whole 53-row universe. The
+         *     `watchlistOnly` flag now routes through the same watchlist read as
+         *     `/api/earnings`; it is a real boolean parameter, so a typo is a 422 instead
+         *     of another silent universe-wide download. An empty watchlist exports the
+         *     header-only file that was asked for — it never falls back to the universe.
          */
         get: operations["api_export_api_export_get"];
         put?: never;
@@ -1883,6 +1890,7 @@ export interface operations {
                 start: string;
                 end: string;
                 format?: "csv" | "json";
+                watchlistOnly?: boolean;
             };
             header?: never;
             path?: never;

@@ -139,4 +139,6 @@ def test_an_empty_export_still_carries_the_bom_and_a_header(client):
     assert resp.status_code == 200
     assert resp.content.startswith(BOM), "the BOM is written before the header row"
     header = resp.content.decode("utf-8-sig").splitlines()[0]
-    assert header.startswith("symbol,"), header
+    # Issue #159: the empty header is the populated header (id first), not a
+    # shorter hand-kept list — a parser must see the same columns either way.
+    assert header.startswith("id,symbol,"), header

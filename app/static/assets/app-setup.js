@@ -840,8 +840,9 @@
     try { return decodeURIComponent(raw); } catch (e) { return raw; }
   }
 
-  function useExport(viewMode, currentDate, showToast, onUnauthorized) {
+  function useExport(viewMode, currentDate, showToast, onUnauthorized, watchlistOnly) {
     const exporting = ref(false);
+    const scoped = computed(() => !!(watchlistOnly && watchlistOnly.value));
     const exportRangeLabel = computed(() => {
       const { start, end } = exportRange(viewMode, currentDate);
       return start + ' → ' + end;
@@ -851,11 +852,15 @@
       // 双击 / 连点不排队：第二次请求会在第一次的 Blob 落地后再生一个文件。
       if (exporting.value) return;
       const { start, end } = exportRange(viewMode, currentDate);
+      // Issue #159: 文件和屏幕同口径。默认（未勾「只看自选」）的请求串保持原样，
+      // 只有开启时才多带一个布尔参数；接口把它声明成 bool，写错会 422 而不是
+      // 静默回到全宇宙。
+      const scope = scoped.value ? '&watchlistOnly=true' : '';
       exporting.value = true;
       try {
         // 不能走 `window.location`：forwardAuth 下未登录会被**导航**到一页 JSON，
         // 日历连同当前月份一起消失。fetch + Blob 让失败停在一条 toast 里。
-        const res = await fetch(`/api/export?start=${start}&end=${end}&format=csv`);
+        const res = await fetch(`/api/export?start=${start}&end=${end}&format=csv${scope}`);
         if (res.status === 401) {
           onUnauthorized();
           showToast('登录状态已失效，未导出（HTTP 401），请重新登录后重试');
@@ -879,7 +884,7 @@
         link.remove();
         // 读取 Blob 是异步的，立刻 revoke 会让部分浏览器落一个空文件。
         setTimeout(() => URL.revokeObjectURL(href), 1000);
-        showToast(`已导出 ${start} → ${end}`);
+        showToast(`已导出 ${start} → ${end}${scoped.value ? '（我的自选）' : ''}`);
       } catch (e) {
         showToast('导出失败：' + ((e && e.message) || e));
       } finally {
@@ -2059,7 +2064,7 @@
       // 5b. CSV export of the displayed range (Issue #150). A 401 clears `user`
       // like `apiFetch` does, so the button disappears and 登录 comes back
       // instead of a stale button that keeps failing.
-      const exp = useExport(cal.viewMode, cal.currentDate, showToast, () => { user.value = null; });
+      const exp = useExport(cal.viewMode, cal.currentDate, showToast, () => { user.value = null; }, watchlistOnly);
 
       // 6. Admin
       const admin = useAdmin(apiFetch, showToast);
