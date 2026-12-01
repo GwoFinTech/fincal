@@ -204,13 +204,15 @@ class _PurgeConnection:
 
 
 class _PurgeCursor:
-    """In-memory stand-in for the two reads and one write the script issues."""
+    """In-memory stand-in for the reads and writes the script issues."""
 
     def __init__(self, rows, watch=()):
         self.rows = [dict(row) for row in rows]
         self.watch = list(watch)
         self.executed: list[str] = []
         self.backed_up: list[tuple] = []
+        self.updates: list[tuple] = []
+        self.snapshots: list[dict] = []
         self.rowcount = 0
         self.connection = _PurgeConnection()
         self._result: list[dict] = []
@@ -227,7 +229,13 @@ class _PurgeCursor:
         if flat.startswith("SELECT DISTINCT symbol, market FROM earnings"):
             seen = {(r["symbol"], r["market"]) for r in self.rows}
             self._result = [{"symbol": s, "market": m} for s, m in sorted(seen)]
+        elif flat.startswith("SELECT * FROM earnings_estimate_snapshots"):
+            ids = set(params[0])
+            self._result = [r for r in self.snapshots if r["earning_id"] in ids]
         elif flat.startswith("SELECT * FROM earnings"):
+            wanted = set(params[0])
+            self._result = [r for r in self.rows if (r["symbol"], r["market"]) in wanted]
+        elif flat.startswith("SELECT id, symbol, market, report_date"):
             wanted = set(params[0])
             self._result = [r for r in self.rows if (r["symbol"], r["market"]) in wanted]
         elif flat.startswith("SELECT user_id, symbol, market FROM watchlist"):
@@ -237,6 +245,12 @@ class _PurgeCursor:
             before = len(self.rows)
             self.rows = [r for r in self.rows if r["id"] not in ids]
             self.rowcount = before - len(self.rows)
+            self._result = []
+        elif flat.startswith("UPDATE earnings SET symbol"):
+            self.updates.append(params)
+            for row in self.rows:
+                if row["id"] == params[1]:
+                    row["symbol"] = params[0]
             self._result = []
         elif flat.startswith("SELECT count(*) AS total FROM earnings_unservable"):
             self._result = [{"total": len(self.backed_up)}]
@@ -253,11 +267,11 @@ class _PurgeCursor:
 def _rows():
     return [
         {"id": 1, "symbol": "ST/HK/2967.HK", "market": "HK", "report_date": "2026-06-29",
-         "report_type": "A", "fiscal_year": 2026, "fiscal_quarter": 4},
+         "report_type": "A", "fiscal_year": 2026, "fiscal_quarter": 4, "is_predicted": False},
         {"id": 2, "symbol": "ST/HK/195.HK", "market": "HK", "report_date": "2026-06-23",
-         "report_type": "H", "fiscal_year": 2026, "fiscal_quarter": 2},
+         "report_type": "H", "fiscal_year": 2026, "fiscal_quarter": 2, "is_predicted": False},
         {"id": 3, "symbol": "2967.HK", "market": "HK", "report_date": "2026-06-29",
-         "report_type": "Q", "fiscal_year": 2026, "fiscal_quarter": 4},
+         "report_type": "Q", "fiscal_year": 2026, "fiscal_quarter": 4, "is_predicted": False},
     ]
 
 
@@ -277,34 +291,86 @@ def test_purge_dry_run_is_read_only(capsys):
     with _patched_db(cursor):
         assert purge.main([]) == 0
     out = capsys.readouterr().out
-    assert "earnings rows to purge: 2" in out
-    assert not [s for s in cursor.executed if s.startswith(("DELETE", "CREATE", "INSERT"))]
+    assert "earnings rows found: 2 (delete 1, re-key 1, skip 0)" in out
+    assert not [s for s in cursor.executed if s.startswith(("DELETE", "CREATE", "INSERT", "UPDATE"))]
     assert len(cursor.rows) == 3
 
 
-def test_purge_apply_backs_up_then_deletes_and_is_idempotent(capsys):
+def test_a_duplicate_event_is_deleted_and_an_uncovered_one_is_re_keyed(capsys):
     cursor = _PurgeCursor(_rows(),
                           watch=[{"user_id": 7, "symbol": "ST/HK/2967.HK", "market": "HK"}])
     with _patched_db(cursor):
         assert purge.main(["--apply"]) == 0
-        assert len(cursor.rows) == 1 and cursor.rows[0]["symbol"] == "2967.HK"
+        # 2967.HK 2026-06-29 Q already covers that event → the A duplicate goes;
+        # nothing serves 0195.HK 2026-06-23 H, so that row keeps its event.
+        assert [(r["symbol"], r["report_date"], r["report_type"]) for r in cursor.rows] == [
+            ("0195.HK", "2026-06-23", "H"),
+            ("2967.HK", "2026-06-29", "Q"),
+        ]
         assert [args[0] for args in cursor.backed_up] == [1, 2]
-        assert json.loads(cursor.backed_up[0][3])["symbol"] == "ST/HK/2967.HK"
+        assert [(args[3], args[4]) for args in cursor.backed_up] == [
+            ("delete", "2967.HK"), ("rekey", "0195.HK"),
+        ]
+        assert json.loads(cursor.backed_up[0][6])["symbol"] == "ST/HK/2967.HK"
+        assert cursor.updates == [("0195.HK", 2)]
         backed_up = len(cursor.backed_up)
 
         # Second apply selects nothing: the same predicate no longer matches.
         assert purge.main(["--apply"]) == 0
     assert len(cursor.backed_up) == backed_up
-    assert "nothing to purge" in capsys.readouterr().out
+    assert "nothing to clean" in capsys.readouterr().out
     # The user's watchlist row is reported, never deleted.
     assert not [s for s in cursor.executed if s.startswith("DELETE FROM watchlist")]
 
 
-def test_purge_keeps_a_servable_row_matching_the_purged_company():
-    """``2967.HK 2026-06-29 Q`` is the real twin of the counter-id row."""
+def test_the_backup_carries_the_snapshots_the_delete_cascades():
     cursor = _PurgeCursor(_rows())
+    cursor.snapshots = [{"earning_id": 1, "captured_at": "2026-11-08", "eps_estimate": 1.2}]
     with _patched_db(cursor):
         purge.main(["--apply"])
-    assert [(r["symbol"], r["report_date"], r["report_type"]) for r in cursor.rows] == [
-        ("2967.HK", "2026-06-29", "Q")
+    # Both touched rows are backed up; only the deleted one carries snapshots.
+    related = [json.loads(args[7]) for args in cursor.backed_up]
+    assert related[0][0]["eps_estimate"] == 1.2
+    assert cursor.backed_up[1][7] == "[]"
+
+
+def test_a_same_date_disclosure_is_deleted_even_when_the_types_differ():
+    """``af``/``saf`` disclosure + ``qf`` release on one date = one announcement."""
+    existing = [{"id": 122920, "symbol": "2988.HK", "market": "HK",
+                 "report_date": "2026-08-27", "report_type": "Q",
+                 "fiscal_year": 2026, "fiscal_quarter": 4, "is_predicted": False}]
+    plans = purge.plan_actions(
+        [{"id": 804086, "symbol": "ST/HK/2988.HK", "market": "HK",
+          "report_date": "2026-08-27", "report_type": "H",
+          "fiscal_year": 2026, "fiscal_quarter": 2, "is_predicted": False}],
+        existing,
+    )
+    assert [(p["action"], p["reason"]) for p in plans] == [
+        ("delete", "same_event_servable")
     ]
+
+
+def test_a_row_whose_fiscal_period_is_already_servable_is_deleted_not_re_keyed():
+    """The unique fiscal-identity index leaves no room for a second row."""
+    existing = [{"id": 3, "symbol": "2968.HK", "market": "HK", "report_date": "2026-07-28",
+                 "report_type": "Q", "fiscal_year": 2026, "fiscal_quarter": 4,
+                 "is_predicted": False}]
+    plans = purge.plan_actions(
+        [{"id": 1, "symbol": "ST/HK/2968.HK", "market": "HK", "report_date": "2026-06-29",
+          "report_type": "A", "fiscal_year": 2026, "fiscal_quarter": 4,
+          "is_predicted": False}],
+        existing,
+    )
+    assert [(p["action"], p["reason"], p["target"]) for p in plans] == [
+        ("delete", "fiscal_period_servable", "2968.HK")
+    ]
+
+
+def test_a_row_with_no_servable_target_is_only_reported():
+    plans = purge.plan_actions(
+        [{"id": 9, "symbol": "ST/??", "market": "HK", "report_date": "2026-06-29",
+          "report_type": "A", "fiscal_year": None, "fiscal_quarter": None,
+          "is_predicted": False}],
+        [],
+    )
+    assert [(p["action"], p["reason"]) for p in plans] == [("skip", "no_servable_target")]
