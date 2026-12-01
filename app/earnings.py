@@ -153,8 +153,11 @@ def fetch_earnings_from_db(
         cached_en = row.pop("stock_names_company_name_en", None)
         row_name = str(row.get("company_name") or "").strip()
         display = display_name(row_name, cached)
-        if display:
-            row["company_name"] = display
+        # Always a string: the response model declares ``company_name: str`` and
+        # a row whose own name is NULL (a re-keyed provider row that never had
+        # one, Issue #160) used to reach it as ``None`` and 500 the whole
+        # calendar.  An empty name is a missing name, not a serialisation error.
+        row["company_name"] = display
         latin = english_name(row_name, row.get("company_name_en"), cached_en)
         if latin:
             row["company_name_en"] = latin

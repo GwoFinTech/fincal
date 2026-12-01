@@ -251,6 +251,8 @@ class _PurgeCursor:
             for row in self.rows:
                 if row["id"] == params[1]:
                     row["symbol"] = params[0]
+                    if "company_name = ''" in flat:
+                        row["company_name"] = ""
             self._result = []
         elif flat.startswith("SELECT count(*) AS total FROM earnings_unservable"):
             self._result = [{"total": len(self.backed_up)}]
@@ -269,7 +271,8 @@ def _rows():
         {"id": 1, "symbol": "ST/HK/2967.HK", "market": "HK", "report_date": "2026-06-29",
          "report_type": "A", "fiscal_year": 2026, "fiscal_quarter": 4, "is_predicted": False},
         {"id": 2, "symbol": "ST/HK/195.HK", "market": "HK", "report_date": "2026-06-23",
-         "report_type": "H", "fiscal_year": 2026, "fiscal_quarter": 2, "is_predicted": False},
+         "report_type": "H", "fiscal_year": 2026, "fiscal_quarter": 2, "is_predicted": False,
+         "company_name": "195.HK"},
         {"id": 3, "symbol": "2967.HK", "market": "HK", "report_date": "2026-06-29",
          "report_type": "Q", "fiscal_year": 2026, "fiscal_quarter": 4, "is_predicted": False},
     ]
@@ -313,6 +316,8 @@ def test_a_duplicate_event_is_deleted_and_an_uncovered_one_is_re_keyed(capsys):
         ]
         assert json.loads(cursor.backed_up[0][6])["symbol"] == "ST/HK/2967.HK"
         assert cursor.updates == [("0195.HK", 2)]
+        assert cursor.rows[0]["company_name"] == ""
+        assert any("company_name = ''" in s for s in cursor.executed), cursor.executed
         backed_up = len(cursor.backed_up)
 
         # Second apply selects nothing: the same predicate no longer matches.
@@ -374,3 +379,61 @@ def test_a_row_with_no_servable_target_is_only_reported():
         [],
     )
     assert [(p["action"], p["reason"]) for p in plans] == [("skip", "no_servable_target")]
+
+
+# ── The read boundary a re-keyed row reaches ─────────────────────────────
+
+class _NameCursor:
+    """Answers the read query with one row; every other query returns nothing."""
+
+    def __init__(self, row):
+        self.row = row
+        self._rows = []
+
+    def execute(self, sql, params=None):
+        flat = " ".join(str(sql).split())
+        self._rows = [self.row] if "FROM earnings e LEFT JOIN earnings_consensus" in flat else []
+
+    def fetchall(self):
+        return list(self._rows)
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def close(self):
+        pass
+
+
+def test_an_unnamed_row_reads_as_an_empty_name_not_none():
+    """``company_name`` is ``str`` in the response model; NULL used to 500."""
+    from datetime import date, datetime
+
+    from app import db as db_module
+    from app import earnings as earnings_module
+
+    row = {
+        "symbol": "8558.HK", "market": "HK", "company_name": None,
+        "company_name_en": None, "stock_names_company_name": None,
+        "stock_names_company_name_en": None,
+        "report_date": date(2026, 6, 25), "report_type": "A",
+        "fiscal_year": 2026, "fiscal_quarter": 4, "before_after": "after",
+        "is_predicted": False, "date_source": "longbridge", "date_status": "confirmed",
+        "eps_estimate": None, "eps_actual": None,
+        "revenue_estimate": None, "revenue_actual": None,
+        "estimate_currency": None, "actual_currency": None,
+        "estimate_as_of": None, "actual_as_of": None,
+        "updated_at": datetime(2026, 11, 30, 8, 5),
+    }
+    cursor = _NameCursor(row)
+
+    @contextmanager
+    def _ctx():
+        yield cursor
+
+    with patch.object(db_module, "db_cursor", _ctx):
+        rows = earnings_module.fetch_earnings_from_db(
+            symbols=["8558.HK"], markets=["HK"],
+            start=date(2025, 11, 1), end=date(2026, 7, 31),
+        )
+
+    assert rows[0]["company_name"] == ""

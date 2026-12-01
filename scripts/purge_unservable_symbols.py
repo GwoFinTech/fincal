@@ -244,12 +244,17 @@ def apply_plans(cur, plans: list[dict], run_id: str) -> dict:
         if plan["action"] != "rekey":
             continue
         # The provider gave no name for these rows (the column holds the code),
-        # so clear it and let the usual display-name chain answer instead of
-        # printing "2967.HK" as a company name.
-        if str(plan.get("company_name") or "").strip().upper() in (
-                str(plan["symbol"]).strip().upper(), plan["target"].upper()):
+        # so clear it (an empty string — never NULL: ``company_name`` is ``str``
+        # in the response model) and let the usual display-name chain answer
+        # instead of printing "0195.HK" as a company name.  The stored spelling
+        # may be the unpadded code (``195.HK``), so the test is "is this name
+        # just a spelling of the code", not a string comparison.
+        name_is_code = (bool(str(plan.get("company_name") or "").strip())
+                        and derive_servable(plan.get("company_name"), plan["market"])
+                        == plan["target"])
+        if name_is_code:
             cur.execute(
-                "UPDATE earnings SET symbol = %s, company_name = NULL,"
+                "UPDATE earnings SET symbol = %s, company_name = '',"
                 " company_name_en = NULL, updated_at = NOW() WHERE id = %s",
                 (plan["target"], plan["id"]),
             )
