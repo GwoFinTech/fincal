@@ -116,6 +116,7 @@
     // raw JSON (Issue #66: saving an A-share code as a US symbol).
     const API_ERROR_LABELS = {
       symbol_market_mismatch: '代码后缀与所选市场不一致（如 600519.SH 不是美股）',
+      symbol_invalid: '这不是一个有效的股票代码（只能是字母、数字以及 . 或 -）',
     };
 
     function apiErrorText(body, status) {

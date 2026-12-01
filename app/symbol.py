@@ -264,6 +264,43 @@ def canonical_code(text: str | None) -> str | None:
         return None
 
 
+# ── Storage shape (Issue #160) ─────────────────────────────────────
+
+#: A stored HK code: the canonical 4-digit form, or one of the five-digit
+#: ``8xxxx`` RMB counters (``82333.HK``, Issue #54).
+_SERVABLE_HK = re.compile(r"^\d{4,5}\.HK$")
+
+#: A stored US code: bare ticker, from ``AAPL`` to ``BRK.B`` / ``MTB-L``.  Same
+#: alphabet and length bound as :data:`_CODE_ALPHABET` / :data:`_CODE_TICKER_MAX`,
+#: which is what makes "a code the search accepts" and "a code the calendar can
+#: serve" one rule instead of two.
+_SERVABLE_US = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,11}$")
+
+
+def is_servable_code(symbol: str | None, market: str | None) -> bool:
+    """True when ``symbol`` is a *stored* spelling FinCal can actually serve.
+
+    :func:`normalize` is permissive on purpose — it takes whatever a user or a
+    provider hands it and appends the market suffix — so it happily turns
+    ``ST/HK/2967`` (a Longbridge internal counter id) into ``ST/HK/2967.HK`` and
+    ``HELLO WORLD`` into a "US ticker".  Both are rows no reader can match: the
+    calendar keys on ``0700.HK``-shaped codes, and ``/api/earnings?symbol=…``
+    refuses them as ``invalid_symbol`` (Issue #160).
+
+    This is the single answer to "may this pair be persisted?", used by the
+    provider ingest (unparsable → ``unresolved``), the user/admin write paths
+    (→ 400 ``symbol_invalid``) and the one-off cleanup script.  It checks the
+    *canonical* form, so call it after :func:`normalize`, never before.
+    """
+    m = str(market or "").strip().upper()
+    s = str(symbol or "").strip().upper()
+    if m == "HK":
+        return bool(_SERVABLE_HK.match(s))
+    if m == "US":
+        return bool(_SERVABLE_US.match(s))
+    return False
+
+
 # ── User write-path entry point (Issue #117) ───────────────────────
 
 def normalize_user_symbol(symbol: str | None, market: str | None) -> tuple[str, str]:
@@ -284,9 +321,9 @@ def normalize_user_symbol(symbol: str | None, market: str | None) -> tuple[str, 
     One entry point, one contract, the same shape the admin form already has
     (:func:`app.admin_watchlist.normalize_managed_symbol`), with the codes the
     user-facing query API reports: ``invalid_market`` / ``symbol_required`` /
-    ``symbol_market_mismatch``.  It refuses rather than guesses: ``0700.US`` is
-    not rewritten to ``0700.HK``, matching the read paths, which do not invent a
-    market for a stored row either (Issue #108).
+    ``symbol_market_mismatch`` / ``symbol_invalid``.  It refuses rather than
+    guesses: ``0700.US`` is not rewritten to ``0700.HK``, matching the read
+    paths, which do not invent a market for a stored row either (Issue #108).
     """
     m = str(market or "").strip().upper()
     if m not in SERVED_MARKETS:
@@ -297,11 +334,20 @@ def normalize_user_symbol(symbol: str | None, market: str | None) -> tuple[str, 
     if market_mismatch(s, m):
         raise ValueError("symbol_market_mismatch")
     try:
-        return normalize(s, m), m
+        canonical = normalize(s, m)
     except ValueError:
         # ``normalize`` refuses shapes ``market_mismatch`` lets through
         # (``0700.US`` reads as market US, then normalizes to bare digits).
         raise ValueError("symbol_market_mismatch") from None
+    # Shape check (Issue #160): ``market_mismatch`` only asks "could this be a
+    # code of that market", so a US write path still stored ``HELLO WORLD``,
+    # ``AA PL`` or ``%20`` — rows no calendar, search tier or earnings read can
+    # ever serve.  The stored form is what must be a code, and there is one
+    # definition of that (:func:`is_servable_code`), which the provider ingest
+    # and the admin form use too.
+    if not is_servable_code(canonical, m):
+        raise ValueError("symbol_invalid")
+    return canonical, m
 
 
 # ── Stored (already-persisted) rows ────────────────────────────────
@@ -405,16 +451,34 @@ def from_lb_calendar_info(info: dict) -> tuple[str, str]:
     through :func:`normalize` (never string surgery): HK codes arrive as
     ``"763.HK"`` and must become the 4-digit canonical ``"0763.HK"`` the rest of
     the system keys on, or the same company would split into two symbols.
+
+    One payload shape needs more than ``normalize`` (Issue #160): for a
+    delisted/renamed counter Longbridge filled ``symbol`` with the *internal
+    counter id* (``"ST/HK/2967"``).  Appending the market suffix turned that
+    into ``"ST/HK/2967.HK"`` — a code search could show, the watchlist could
+    store and no calendar could fill — so a ``/``-bearing ``symbol`` is read as
+    a counter id and resolved to ``2967.HK`` instead.  Anything that does not
+    come out as a servable code is returned as ``("", "")``, which the sync
+    already counts as ``unresolved`` rather than silently dropping.
     """
     raw = str(info.get("symbol") or "").strip()
     market = str(info.get("market") or "").strip().upper()
     if raw:
+        if "/" in raw:
+            # ``ST/HK/2967`` (and the already-suffixed ``ST/HK/2967.HK``, which
+            # the old ingest wrote to the DB) → ``2967.HK``.
+            counter = re.sub(r"\.(?:HK|US)$", "", raw, flags=re.IGNORECASE)
+            symbol, mkt = from_lb_counter_id(counter)
+            return (symbol, mkt) if is_servable_code(symbol, mkt) else ("", "")
         _, _, suffix = raw.rpartition(".")
         if suffix.upper() in ("US", "HK"):
-            return normalize(raw, suffix.upper()), suffix.upper()
+            symbol, mkt = normalize(raw, suffix.upper()), suffix.upper()
+            return (symbol, mkt) if is_servable_code(symbol, mkt) else ("", "")
         if market in ("US", "HK"):
-            return normalize(raw, market), market
-    return from_lb_counter_id(str(info.get("counter_id") or ""))
+            symbol, mkt = normalize(raw, market), market
+            return (symbol, mkt) if is_servable_code(symbol, mkt) else ("", "")
+    symbol, mkt = from_lb_counter_id(str(info.get("counter_id") or ""))
+    return (symbol, mkt) if is_servable_code(symbol, mkt) else ("", "")
 
 
 # ── Dirty (non-canonical) HK codes ─────────────────────────────────

@@ -79,6 +79,7 @@ def _watchlist_key(symbol: str, market: str) -> tuple[str, str]:
             "invalid_market": "market must be US or HK",
             "symbol_required": "symbol is required",
             "symbol_market_mismatch": "symbol suffix does not match the requested market",
+            "symbol_invalid": "symbol is not a code this service can serve",
         }.get(code, "invalid symbol")
         raise AppError(code, details, 400) from None
 

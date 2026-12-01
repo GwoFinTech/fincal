@@ -88,6 +88,11 @@ def _normalize_managed(payload: ManagedInput) -> tuple[str, str]:
         code = str(exc)
         if code == "symbol_market_mismatch":
             raise AppError(code, "symbol suffix does not match the requested market", 422)
+        if code == "symbol_invalid":
+            # Issue #160: a word, a pasted URL or an internal counter id is not a
+            # code this calendar can serve; keep it distinguishable from the
+            # generic input errors instead of hiding it in ``details``.
+            raise AppError(code, "symbol is not a code this service can serve", 422)
         raise AppError("invalid_symbol", code, 422)
 
 

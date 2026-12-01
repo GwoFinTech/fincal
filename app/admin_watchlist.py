@@ -4,7 +4,7 @@ This list is independent of users' personal watchlists and of the optional
 external tsummt source.  It is the local fallback/override universe managed by
 FinCal administrators.
 """
-from .symbol import market_mismatch, normalize
+from .symbol import is_servable_code, market_mismatch, normalize
 
 
 VALID_MARKETS = {"US", "HK"}
@@ -23,4 +23,10 @@ def normalize_managed_symbol(symbol: str, market: str) -> tuple[str, str]:
     # and hide the mistake behind an apparently successful save (Issue #66).
     if market_mismatch(value, market):
         raise ValueError("symbol_market_mismatch")
-    return normalize(value, market), market
+    # Same storage-shape rule as the user write path (Issue #160): the admin form
+    # could otherwise add ``HELLO WORLD`` to the default universe, where it shows
+    # up forever as a row with no name, no date and no estimates.
+    canonical = normalize(value, market)
+    if not is_servable_code(canonical, market):
+        raise ValueError("symbol_invalid")
+    return canonical, market
