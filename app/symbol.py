@@ -301,6 +301,40 @@ def is_servable_code(symbol: str | None, market: str | None) -> bool:
     return False
 
 
+# ── RMB counters (Issue #161) ──────────────────────────────────────
+
+#: A five-digit HK code in the ``8xxxx`` series: HKEX's dual-counter scheme
+#: gives the RMB counter of a main-board listing ``8`` + the four-digit board
+#: code (``80700.HK`` = the RMB counter of ``0700.HK``, ``87001.HK`` = that of
+#: ``7001.HK``).  Shape only — nothing here may be used to merge or delete rows
+#: (Issue #54: treating every five-digit HK code as a duplicate deleted 25 real
+#: symbols).
+_RMB_COUNTER_HK = re.compile(r"^8(\d{4})\.HK$")
+
+
+def rmb_counter_primary(symbol: str | None, market: str | None = None) -> str | None:
+    """The main-board code an ``8xxxx.HK`` counter stands for, or ``None``.
+
+    This is a pure shape rule, one direction only: it answers *what* the
+    counter would be the RMB counter of, never "these two rows are the same
+    company".  ``80700.HK`` → ``0700.HK``, ``82333.HK`` → ``2333.HK``,
+    ``87001.HK`` → ``7001.HK``; anything else — a four-digit code, a US ticker,
+    a six-digit code, a non-HK market — → ``None``.
+
+    The caller decides whether to *show* the relationship: a label is only
+    honest when the main-board code really exists in the calendar, and checking
+    that is a database question this function cannot answer (Issue #161 — the
+    providers return both counters, so the counter alone is not proof the
+    main-board listing is tracked).
+    """
+    if market is not None and str(market).strip().upper() != "HK":
+        return None
+    match = _RMB_COUNTER_HK.match(str(symbol or "").strip().upper())
+    if not match:
+        return None
+    return f"{match.group(1)}.HK"
+
+
 # ── User write-path entry point (Issue #117) ───────────────────────
 
 def normalize_user_symbol(symbol: str | None, market: str | None) -> tuple[str, str]:

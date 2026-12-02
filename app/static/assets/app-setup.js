@@ -1175,6 +1175,7 @@
     const HISTORY_FORWARD_DAYS = 120;
     const historySymbol = ref('');
     const historyRows = ref([]);
+    const historyPrimary = ref('');
     const historyLoading = ref(false);
     const historyQuery = ref('');
     const historyResults = ref([]);
@@ -1199,10 +1200,25 @@
         '-' + String(date.getDate()).padStart(2, '0');
     }
 
+    // Issue #161: an `8xxxx.HK` code is an RMB counter of another listing, not a
+    // second company, and the page could not say so: 「80700.HK TENCENT-R」 sat
+    // beside 「0700.HK 腾讯控股」 as two independent subjects. The verdict is asked
+    // for rather than guessed here — the shape rule and, more importantly, whether
+    // the main-board code is actually tracked live on the server
+    // (`/api/search` → `primary_symbol`), so an untracked counter stays unlabelled.
+    async function resolveHistoryPrimary(code) {
+      historyPrimary.value = '';
+      if (!/^8\d{4}\.HK$/.test(code)) return;
+      const data = await apiFetch('/api/search?q=' + encodeURIComponent(code));
+      if (historySymbol.value !== code) return; // a newer pick owns the page
+      const row = (data || []).find(r => r.symbol === code && r.market === 'HK');
+      historyPrimary.value = (row && row.primary_symbol) || '';
+    }
+
     async function loadSymbolHistory(symbol) {
       const code = String(symbol || historySymbol.value || '').trim();
       historySymbol.value = code;
-      if (!code) { historyRows.value = []; return; }
+      if (!code) { historyRows.value = []; historyPrimary.value = ''; return; }
       historyLoading.value = true;
       try {
         const today = new Date();
@@ -1215,6 +1231,8 @@
         // A slower answer for a symbol the reader has already left must not
         // replace the table they are looking at.
         if (historySymbol.value === code) historyRows.value = Array.isArray(data) ? data : [];
+        // The counter label is an annotation, so the history never waits for it.
+        resolveHistoryPrimary(code);
       } finally {
         historyLoading.value = false;
       }
@@ -1248,7 +1266,7 @@
     }
 
     return {
-      historySymbol, historyTitle, historyMarket, historyPeriods, historyLoading,
+      historySymbol, historyTitle, historyMarket, historyPrimary, historyPeriods, historyLoading,
       historyQuery, historyResults, historySearchLoading,
       loadSymbolHistory, doHistorySearch, openSymbol,
     };
@@ -2465,6 +2483,9 @@
         // Symbol history (Issue #134)
         historySymbol: hist.historySymbol, historyTitle: hist.historyTitle,
         historyMarket: hist.historyMarket, historyPeriods: hist.historyPeriods,
+        // An `8xxxx.HK` counter's main-board code (Issue #161); empty for every
+        // other symbol and for a counter whose board row is not tracked.
+        historyPrimary: hist.historyPrimary,
         historyLoading: hist.historyLoading, historyQuery: hist.historyQuery,
         historyResults: hist.historyResults, historySearchLoading: hist.historySearchLoading,
         openSymbol: hist.openSymbol, doHistorySearch: hist.doHistorySearch,

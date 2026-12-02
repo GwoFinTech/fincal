@@ -1266,6 +1266,8 @@ export interface components {
              * @default
              */
             company_name: string;
+            /** Primary Symbol */
+            primary_symbol?: string | null;
         };
         /** SourceCheck */
         SourceCheck: {

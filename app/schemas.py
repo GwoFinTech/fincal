@@ -68,6 +68,11 @@ class SearchItem(BaseModel):
     symbol: str
     market: str
     company_name: str = ""
+    # Issue #161: set only for an ``8xxxx.HK`` RMB counter whose main-board code
+    # is tracked (``80700.HK`` → ``0700.HK``), so the reader can tell the second
+    # listing apart from a second company.  Declared here because FastAPI drops
+    # undeclared row fields silently (#73) — the front end would never see it.
+    primary_symbol: str | None = None
 
 
 # ── Earnings ───────────────────────────────────────────────────────

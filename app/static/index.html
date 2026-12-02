@@ -374,7 +374,7 @@
                request that changed nothing. -->
           <div v-else-if="searchResults.length" class="mt-2 space-y-1 max-h-56 overflow-y-auto">
             <button v-for="r in searchResults" :key="r.symbol+r.market" @click="toggleWatchlist(r.symbol, r.market)" class="ui-btn ui-btn-outline w-full text-left justify-between" style="color:var(--text-secondary);" :title="isMine(r) ? '从自选移除' : '加入自选'">
-              <span class="min-w-0"><span class="text-zinc-100 font-medium">{{ r.symbol }}</span><span v-if="r.company_name" class="text-zinc-500 ml-2">{{ r.company_name }}</span></span>
+              <span class="min-w-0"><span class="text-zinc-100 font-medium">{{ r.symbol }}</span><span v-if="r.company_name" class="text-zinc-500 ml-2">{{ r.company_name }}</span><span v-if="r.primary_symbol" class="text-zinc-500 ml-2 text-[11px]">人民币柜台 · {{ r.primary_symbol }}</span></span>
               <span class="badge" :class="[('badge-' + r.market), { 'badge-mine': isMine(r) }]"><span v-if="isMine(r)" class="text-amber-400">★</span> {{ isMine(r) ? '已自选' : '添加 · ' + r.market }}</span>
             </button>
           </div>
@@ -403,9 +403,17 @@
             <h2 class="text-[20px] font-semibold">标的财报历史</h2>
             <p class="text-[12px] mt-1" style="color:var(--text-muted);">按公司查看最近 12 期的预期与实际——「较预期」与可比性口径与个股详情面板同一规则，未来日期按「预测」处理。</p>
           </div>
-          <span v-if="historySymbol" class="text-[12px]" style="color:var(--text-muted);">
+          <span v-if="historySymbol" class="text-[12px] flex flex-wrap items-center gap-1.5" style="color:var(--text-muted);">
             {{ historyTitle || historySymbol }}
             <span class="badge" :class="'badge-' + historyMarket" style="font-size:9px;">{{ historyMarket }}</span>
+            <!-- Issue #161: an 8xxxx.HK code is an RMB counter of another listing, not a
+                 second company. Both the label and the link appear only when /api/search
+                 confirms the main-board code is tracked, so an untracked counter is
+                 never mislabelled. -->
+            <template v-if="historyPrimary">
+              <span class="badge" style="font-size:9px;">人民币柜台</span>
+              <button @click="openSymbol({ symbol: historyPrimary })" class="ui-btn ui-btn-ghost" style="font-size:11px;padding:2px 6px;" :title="'查看 ' + historyPrimary + ' 的财报历史'">同一家公司：{{ historyPrimary }} →</button>
+            </template>
           </span>
         </div>
 
@@ -415,7 +423,7 @@
           <div v-if="historySearchLoading" class="flex items-center gap-2 text-[12px] text-zinc-500 py-3"><div class="spinner" style="width:14px;height:14px;"></div> 搜索中…</div>
           <div v-else-if="historyResults.length" class="mt-2 space-y-1 max-h-56 overflow-y-auto">
             <button v-for="r in historyResults" :key="r.symbol+r.market" @click="openSymbol(r)" class="ui-btn ui-btn-outline w-full text-left justify-between" style="color:var(--text-secondary);" :title="'查看 ' + r.symbol + ' 的财报历史'">
-              <span class="min-w-0"><span class="text-zinc-100 font-medium">{{ r.symbol }}</span><span v-if="r.company_name" class="text-zinc-500 ml-2">{{ r.company_name }}</span></span>
+              <span class="min-w-0"><span class="text-zinc-100 font-medium">{{ r.symbol }}</span><span v-if="r.company_name" class="text-zinc-500 ml-2">{{ r.company_name }}</span><span v-if="r.primary_symbol" class="text-zinc-500 ml-2 text-[11px]">人民币柜台 · {{ r.primary_symbol }}</span></span>
               <span class="badge" :class="'badge-' + r.market">{{ r.market }}</span>
             </button>
           </div>

@@ -15,6 +15,7 @@ from ..symbol import (
     market_of,
     normalize,
     normalize_user_symbol,
+    rmb_counter_primary,
     sort_key,
     resolve_stored_rows,
 )
@@ -613,6 +614,42 @@ def _search_pattern(q: str) -> str:
     return f"%{escaped}%"
 
 
+def _annotate_rmb_counters(cur, results: list[dict]) -> None:
+    """Label a search row that is the RMB counter of a tracked main-board code.
+
+    Issue #161: HKEX's dual-counter scheme gives a listing a second, RMB-denominated
+    counter under ``8xxxx`` (``80700.HK`` for ``0700.HK``), and the providers return
+    both, so `earnings` holds two "companies" that are really one.  The counter is
+    not a duplicate to be merged away — it quotes in CNY, its EPS is usually absent
+    and its revenue can legitimately differ from the board's (Issue #54 showed what
+    deleting five-digit codes costs) — but a reader who sees ``80700.HK TENCENT-R``
+    beside ``0700.HK 腾讯控股`` has no way to know they are the same company.
+
+    So the row keeps its identity and gains one fact, ``primary_symbol``, and only
+    when that fact is verifiable: the shape rule (:func:`rmb_counter_primary`)
+    proposes ``0700.HK``, and the calendar must actually hold it.  One indexed
+    ``symbol = ANY(...)`` lookup for the whole page (only when a counter is in the
+    results), the same statement shape the read path already uses elsewhere.  A
+    counter whose main-board code is *not* tracked is left exactly as it was.
+    """
+    candidates = []
+    for item in results:
+        primary = rmb_counter_primary(item.get("symbol"), item.get("market"))
+        if primary:
+            candidates.append(primary)
+    if not candidates:
+        return
+    cur.execute(
+        "SELECT DISTINCT symbol FROM earnings WHERE symbol = ANY(%s)",
+        (sorted(set(candidates)),),
+    )
+    tracked = {row["symbol"] for row in cur.fetchall()}
+    for item in results:
+        primary = rmb_counter_primary(item.get("symbol"), item.get("market"))
+        if primary and primary in tracked:
+            item["primary_symbol"] = primary
+
+
 def search_stocks(cur, q: str, limit: int = 20) -> list[dict]:
     """One row per symbol matching ``q``, most relevant first (Issue #69).
 
@@ -620,6 +657,8 @@ def search_stocks(cur, q: str, limit: int = 20) -> list[dict]:
     as (Issue #136), so ``00700`` finds ``0700.HK`` and ``AAPL.US`` finds ``AAPL``.
     The displayed name is ``company_name.display_name`` of the row spelling and
     the cache (Issue #139): searching 波音 answers ``BA 波音``, not ``BA Boeing``.
+    An ``8xxxx.HK`` RMB counter additionally carries ``primary_symbol`` when the
+    main-board code is tracked (Issue #161, :func:`_annotate_rmb_counters`).
     """
     like = _search_pattern(q)
     cur.execute(_SEARCH_SQL, {
@@ -635,6 +674,7 @@ def search_stocks(cur, q: str, limit: int = 20) -> list[dict]:
         item["company_name"] = display_name(item.pop("row_name", None),
                                            item.pop("cached_name", None))
         results.append(item)
+    _annotate_rmb_counters(cur, results)
     return results
 
 
