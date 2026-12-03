@@ -310,6 +310,12 @@ def collapse_fiscal_duplicates(rows: list[dict]) -> list[dict]:
     same-date pass therefore collapses a *mixed* release/disclosure group — and
     only a mixed one, so two same-day disclosures or two releases are left alone —
     keeping the release, which is the period's own event.
+
+    Issue #162 adds a third pass: one annual report stored twice under two
+    consecutive ``fiscal_year`` labels (the writer derived the second label from
+    the first row it had just written) is folded to the label that predates the
+    drift.  The three passes compose: period identity first, then the fiscal-year
+    shadow, then the one-announcement/one-date rule.
     """
     kept: list[dict] = []
     positions: dict[tuple, int] = {}
@@ -324,12 +330,75 @@ def collapse_fiscal_duplicates(rows: list[dict]) -> list[dict]:
             kept.append(row)
         elif authority_key(row) < authority_key(kept[position]):
             kept[position] = row
+    kept = _collapse_fiscal_year_shadows(kept)
     return sorted(_collapse_same_date(kept), key=sort_key)
 
 
 def _same_date_rank(row) -> tuple:
     """Rank same-day rows: the release wins, then :func:`authority_key`."""
     return (1 if is_disclosure(row.get("report_type")) else 0, authority_key(row))
+
+
+#: How close two rows of one fiscal quarter must be to be the same announcement
+#: (Issue #162).  Two consecutive annual reports are a year apart; the drift
+#: that mints a shadow row moves the duplicate by at most a couple of weeks.
+SHADOW_FISCAL_YEAR_WINDOW_DAYS = 14
+
+
+def _shadow_key(row) -> tuple | None:
+    """Identity a shadow duplicate is minted under: report type + fiscal quarter."""
+    key = fiscal_key(row)
+    if key is None:
+        return None
+    return (key[0], key[1], str(row.get("report_type") or "").strip().upper(), key[3])
+
+
+def _collapse_fiscal_year_shadows(rows: list[dict]) -> list[dict]:
+    """Drop the second row of one annual report that drifted a fiscal year ahead.
+
+    Issue #162: ``scripts/sync_earnings.py`` derives a future annual event's
+    ``fiscal_year`` from the latest *confirmed* annual row strictly before it.
+    The first sync of ``0300.HK 2027-03-29`` saw only the FY2025 report
+    (2026-03-30) and wrote ``fy2026``; the next sync, with Longbridge's
+    re-announcement at 2027-03-30, already saw that fy2026 row as a closing and
+    wrote a second ``fy2027`` row one day later.  Their fiscal identities differ,
+    so the period pass cannot fold them, and production carried 397 such pairs.
+
+    The drift only ever *adds* a year (the future row is mistaken for a closing
+    of the previous one), so the smaller ``fiscal_year`` is the original label.
+    Within one ``(symbol, market, report_type, fiscal_quarter)`` group, a row is
+    a shadow when another row of the *same quarter* is dated within
+    :data:`SHADOW_FISCAL_YEAR_WINDOW_DAYS` and carries a smaller fiscal year.
+    A row that carries actuals is never hidden by a scheduled sibling: a shadow
+    is by construction a future row without figures.
+    """
+    groups: dict[tuple, list[tuple[int, date, int]]] = {}
+    for index, row in enumerate(rows):
+        key = _shadow_key(row)
+        identity = fiscal_key(row)
+        row_date = report_date_of(row)
+        if key is None or identity is None or row_date is None:
+            continue
+        groups.setdefault(key, []).append((index, row_date, identity[2]))
+
+    shadows: set[int] = set()
+    for members in groups.values():
+        if len(members) < 2:
+            continue
+        for index, row_date, fiscal_year in members:
+            for other, other_date, other_year in members:
+                if other == index or other_year >= fiscal_year:
+                    continue
+                if abs((row_date - other_date).days) > SHADOW_FISCAL_YEAR_WINDOW_DAYS:
+                    continue
+                if has_actuals(rows[index]) and not has_actuals(rows[other]):
+                    continue
+                shadows.add(index)
+                break
+    if shadows:
+        logger.debug("collapsed %d shadow fiscal-year row(s)", len(shadows))
+        return [row for index, row in enumerate(rows) if index not in shadows]
+    return rows
 
 
 def _collapse_same_date(rows: list[dict]) -> list[dict]:
