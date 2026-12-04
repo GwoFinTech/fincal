@@ -1,0 +1,86 @@
+name: ci
+
+# The only gate this project had was a developer's local `pytest` run, and one
+# `pytest … | tail` already pushed a red suite to master as d16999d (the pipeline's
+# exit status came from `tail`, not pytest). These workflows make the same checks
+# run on every push and pull request, so a red suite cannot reach master unnoticed.
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+# A new push to the same ref cancels the run it supersedes; nothing here is
+# stateful, so there is nothing to lose.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: pytest + JS syntax
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - name: Set up Python
+        run: uv python install 3.14
+
+      - name: Install dependencies (locked)
+        run: uv sync --frozen --all-groups
+
+      # Node is required by the suite itself: several guards evaluate the real
+      # `useFormatters()` JS with `node -e` (test_issue146/148/149/162), so a run
+      # without node silently skips the panel behaviour checks.
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Frontend JS parses
+        run: node --check app/static/assets/app-setup.js
+
+      # No `| tail` / `| head` anywhere in this pipeline: the exit status must come
+      # from pytest itself, which is the failure mode that put d16999d on master.
+      # `--run-integration` is deliberately absent — those tests need a real
+      # PostgreSQL and run against production data on demand, not on every push.
+      - name: pytest
+        run: uv run pytest -q
+
+  # The committed frontend artifacts must match what the markup produces. A change
+  # to index.html / app-setup.js that skips `scripts/build_frontend.sh` ships a
+  # tailwind.css missing the classes the new markup uses — invisible in review,
+  # obvious to the first user on a phone.
+  frontend-artifacts:
+    name: tailwind.css is up to date
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Rebuild the committed assets
+        run: bash scripts/build_frontend.sh
+
+      - name: The rebuild changed nothing
+        run: |
+          if ! git diff --quiet -- app/static/assets; then
+            echo "::error::app/static/assets is stale — run scripts/build_frontend.sh and commit the result"
+            git --no-pager diff --stat -- app/static/assets
+            exit 1
+          fi
