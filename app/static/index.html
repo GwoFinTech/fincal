@@ -699,7 +699,7 @@
                 <div class="skeleton" style="height:10px;width:100%;"></div>
                 <div class="skeleton" style="height:10px;width:68%;margin-top:3px;"></div>
               </template>
-              <button v-for="e in cell.earnings.slice(0, 4)" :key="e.id != null ? e.id : e.symbol+e.market+e.report_date+(e.report_type||'')"
+              <button v-for="e in cellBadges(cell).items" :key="e.id != null ? e.id : e.symbol+e.market+e.report_date+(e.report_type||'')"
                    type="button"
                    tabindex="-1"
                    class="badge" :class="[('badge-' + e.market), { 'badge-mine': isMine(e), 'badge-predicted': e.is_predicted }]"
@@ -715,7 +715,7 @@
                 </template>
                 <span v-if="e.is_predicted" class="predicted-tag">预</span>
               </button>
-              <div v-if="cell.earnings.length > 4" class="text-[10px]" style="color:var(--text-muted);">+{{ cell.earnings.length - 4 }}</div>
+              <div v-if="cellBadges(cell).hidden" class="text-[10px]" style="color:var(--text-muted);">+{{ cellBadges(cell).hidden }}</div>
             </div>
           </div>
             </div>

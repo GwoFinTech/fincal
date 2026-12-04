@@ -269,6 +269,20 @@
       return cells;
     });
 
+    // Issue #163: the badge box is a fixed 72px scroller and one badge occupies
+    // one 24px row, so exactly three badges fit. The old `slice(0, 4)` plus
+    // `+N` painted the fourth badge *and* the hint below the fold, where the
+    // cell's `overflow: hidden` cut them off — a day with ≥4 reports silently
+    // showed only three companies and no sign that more existed. Whenever the
+    // list overflows, the last fitting row is reserved for the hint instead.
+    const CAL_CELL_BADGE_ROWS = 3; // 72px box / 24px row pitch (19px badge + 5px gap)
+    function cellBadges(cell) {
+      const all = (cell && cell.earnings) || [];
+      if (all.length <= CAL_CELL_BADGE_ROWS) return { items: all, hidden: 0 };
+      const shown = CAL_CELL_BADGE_ROWS - 1;
+      return { items: all.slice(0, shown), hidden: all.length - shown };
+    }
+
     // 周视图的锚点（Issue #138）：选中日 → 当月里的今天 → 当前锚点。
     // 「今天」只在它落在正在看的那个月时才算锚点——翻了几个月之后切「周」，
     // 用户要看的是那个月的一周，不是「今天」那一周。
@@ -460,7 +474,7 @@
       weekdays, monthLabel, calendarRangeLabel, calendarCells,
       setViewMode, weekAnchorDate,
       prevMonth, nextMonth, goToday, selectEarning, selectCell, clearSelection,
-      cellAriaLabel, isSelectedDay,
+      cellAriaLabel, isSelectedDay, cellBadges,
       calendarWeeks, cellTabIndex, handleGridKey, focusIndex,
     };
   }
@@ -2431,6 +2445,7 @@
         weekdays: cal.weekdays, monthLabel: cal.monthLabel, calendarRangeLabel: cal.calendarRangeLabel,
         calendarCells: cal.calendarCells,
         cellAriaLabel: cal.cellAriaLabel,
+        cellBadges: cal.cellBadges,
         icalDialog, adminDialog, trapTab,
         prevMonth: cal.prevMonth, nextMonth: cal.nextMonth, goToday: cal.goToday,
         selectCell: cal.selectCell, clearSelection: cal.clearSelection,

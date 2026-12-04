@@ -133,7 +133,8 @@ def test_calendar_badges_are_real_buttons():
     html = page()
     block = html[html.index('class="cal-scroll'):html.index("<!-- Legend -->")]
 
-    assert '<button v-for="e in cell.earnings.slice(0, 4)"' in block
+    # Issue #163 moved the slice behind `cellBadges()`; the button itself stays.
+    assert '<button v-for="e in cellBadges(cell).items"' in block
     assert 'type="button"' in block
     assert ":aria-label=\"e.symbol" in block
     assert block.count("</button>") >= 1
