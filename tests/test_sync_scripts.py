@@ -120,12 +120,16 @@ def test_cron_entrypoint_runs_pipeline_once_with_stock_names(tmp_path):
         "run python scripts/sync_stock_names.py",
         "run python scripts/sync_consensus.py",
         "run python scripts/predict_earnings.py",
+        # Issue #162: the search index is rebuilt after every stage that can change a
+        # company name, and before the freshness gate judges the pipeline.
+        "run python scripts/refresh_search_index.py",
         "run python scripts/check_sync_freshness.py",
     ]
     # The gate must run last: judging freshness before the stages would fail
     # the first catch-up run instead of the run that skipped a stage.
     assert calls[-1].endswith("check_sync_freshness.py")
-    for stage in ("longbridge", "futu", "stock_names", "consensus", "prediction"):
+    for stage in ("longbridge", "futu", "stock_names", "consensus", "prediction",
+                  "search_index"):
         assert re.search(rf"^{stage}\s+ok\s+\d+s$", result.stdout, re.M), result.stdout
 
 
@@ -152,6 +156,7 @@ def test_a_failing_stage_does_not_stop_the_remaining_stages(tmp_path):
         "scripts/sync_stock_names.py",
         "scripts/sync_consensus.py",
         "scripts/predict_earnings.py",
+        "scripts/refresh_search_index.py",
         "scripts/check_sync_freshness.py",
     ]
     assert "futu: FAILED with exit 3" in result.stdout
@@ -169,8 +174,9 @@ def test_a_stage_that_exceeds_its_budget_is_timed_out_and_reported(tmp_path):
     assert result.returncode != 0
     assert "longbridge: TIMED OUT after 1s" in result.stdout
     assert re.search(r"^longbridge\s+timeout\s+\d+s$", result.stdout, re.M), result.stdout
-    # A timed-out stage must not block the rest of the pipeline.
-    assert len(calls) == 6
+    # A timed-out stage must not block the rest of the pipeline (5 stages + the
+    # search index + the freshness gate).
+    assert len(calls) == 7
     assert "stage logs kept in" in result.stdout
 
 

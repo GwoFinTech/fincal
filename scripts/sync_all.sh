@@ -56,6 +56,8 @@ TIMEOUT_FUTU="${FINCAL_STAGE_TIMEOUT_FUTU:-2100}"
 TIMEOUT_STOCK_NAMES="${FINCAL_STAGE_TIMEOUT_STOCK_NAMES:-900}"
 TIMEOUT_CONSENSUS="${FINCAL_STAGE_TIMEOUT_CONSENSUS:-2400}"
 TIMEOUT_PREDICTION="${FINCAL_STAGE_TIMEOUT_PREDICTION:-600}"
+#: The search index rebuild is a single statement over 10k rows (~400 ms measured).
+TIMEOUT_SEARCH_INDEX="${FINCAL_STAGE_TIMEOUT_SEARCH_INDEX:-120}"
 
 # Export the budgets resolved above so each stage script declares the *same*
 # number in its own `sync_runs` row (app.config.stage_timeout → start_run's
@@ -69,6 +71,7 @@ export FINCAL_STAGE_TIMEOUT_FUTU="${TIMEOUT_FUTU}"
 export FINCAL_STAGE_TIMEOUT_STOCK_NAMES="${TIMEOUT_STOCK_NAMES}"
 export FINCAL_STAGE_TIMEOUT_CONSENSUS="${TIMEOUT_CONSENSUS}"
 export FINCAL_STAGE_TIMEOUT_PREDICTION="${TIMEOUT_PREDICTION}"
+export FINCAL_STAGE_TIMEOUT_SEARCH_INDEX="${TIMEOUT_SEARCH_INDEX}"
 
 LOG_DIR="$(mktemp -d "/tmp/fincal-sync.XXXXXX")"
 STAGE_STATUS=()
@@ -129,6 +132,10 @@ run_stage futu        "${TIMEOUT_FUTU}"        uv run python scripts/sync_futu.p
 run_stage stock_names "${TIMEOUT_STOCK_NAMES}" uv run python scripts/sync_stock_names.py || { overall=1; KEEP_LOGS=1; }
 run_stage consensus   "${TIMEOUT_CONSENSUS}"   uv run python scripts/sync_consensus.py  || { overall=1; KEEP_LOGS=1; }
 run_stage prediction  "${TIMEOUT_PREDICTION}"  uv run python scripts/predict_earnings.py || { overall=1; KEEP_LOGS=1; }
+# Issue #162: last, because every stage above can change a company name. A failure
+# here is reported like any other stage — a stale index answers search with the
+# names it last saw and nothing else would say so.
+run_stage search_index "${TIMEOUT_SEARCH_INDEX}" uv run python scripts/refresh_search_index.py || { overall=1; KEEP_LOGS=1; }
 
 echo "--- stage summary ---"
 for entry in "${STAGE_STATUS[@]}"; do

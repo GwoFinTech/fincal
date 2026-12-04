@@ -294,8 +294,11 @@ class LifespanWiringTests(TestCase):
         timeout_reaper.stop_timeout_reaper()
         reap_calls = []
 
+        from app import search_index
+
         with patch.object(db, "init_db"), \
              patch.object(earnings, "seed_earnings_if_empty"), \
+             patch.object(search_index, "refresh_search_index"), \
              patch.object(sync_audit, "recover_stale_runs") as recover, \
              patch.object(timeout_reaper, "reap_timeout_runs",
                           lambda: reap_calls.append(1) or 0):

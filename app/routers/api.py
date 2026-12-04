@@ -419,14 +419,12 @@ _AUTHORITATIVE_NAME_CTE = """authoritative_name AS (
              report_date DESC, id DESC
 )"""
 
-_UNIVERSE_NAME_SQL = f"""
-WITH {_AUTHORITATIVE_NAME_CTE}
-SELECT p.symbol, p.market,
-       a.company_name AS row_name,
-       NULLIF(sn.company_name, '') AS cached_name
+# Same index the search list reads (Issue #162): the universe page needs the display
+# name of ~118 codes and used to derive it from the 44k-row `earnings` table.
+_UNIVERSE_NAME_SQL = """
+SELECT p.symbol, p.market, d.row_name, d.cached_name
 FROM unnest(%(symbols)s::text[], %(markets)s::text[]) AS p(symbol, market)
-LEFT JOIN authoritative_name a ON a.symbol = p.symbol AND a.market = p.market
-LEFT JOIN stock_names sn ON sn.symbol = p.symbol AND sn.market = p.market
+LEFT JOIN symbol_search_dim d ON d.symbol = p.symbol AND d.market = p.market
 """
 
 
@@ -566,30 +564,18 @@ def api_universe(user=Depends(get_current_user)):
 # `0700.HK` ahead of `7001.HK` for `q=700`.  `%(canon)s` is `NULL` for a name
 # query, and `symbol = NULL` is `NULL` — never true — so a name search keeps
 # exactly the ladder it had.
-_SEARCH_SQL = f"""
-WITH {_AUTHORITATIVE_NAME_CTE},
-symbols AS (
-    SELECT DISTINCT symbol, market FROM earnings
-),
-named AS (
-    SELECT s.symbol, s.market,
-           a.company_name AS row_name,
-           NULLIF(sn.company_name, '') AS cached_name
-    FROM symbols s
-    LEFT JOIN authoritative_name a ON a.symbol = s.symbol AND a.market = s.market
-    LEFT JOIN stock_names sn ON sn.symbol = s.symbol AND sn.market = s.market
-)
+# Issue #162: the candidate rows come from `symbol_search_dim` (app/search_index.py)
+# instead of being derived from `earnings` per keystroke. The four match tiers are
+# unchanged — only the fourth one reads a precomputed column (`name_blob`, every
+# spelling the code has carried) instead of a correlated subquery over 44k rows.
+_SEARCH_SQL = """
 SELECT symbol, market, row_name, cached_name
-FROM named
+FROM symbol_search_dim
 WHERE symbol ILIKE %(like)s
    OR symbol = %(canon)s
    OR COALESCE(row_name, cached_name) ILIKE %(like)s
    OR cached_name ILIKE %(like)s
-   OR EXISTS (
-        SELECT 1 FROM earnings e
-        WHERE e.symbol = named.symbol AND e.market = named.market
-          AND e.company_name ILIKE %(like)s
-      )
+   OR name_blob ILIKE %(like)s
 ORDER BY
     CASE
         WHEN symbol = %(canon)s THEN 0

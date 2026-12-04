@@ -177,9 +177,15 @@ def test_managed_symbols_are_marked_and_hk_padding_matches_on_both_sides():
 
 
 def test_names_come_from_the_authoritative_row_per_symbol():
+    """Issue #162: the name comes from the search index, one row per (symbol, market).
+
+    The precedence is unchanged (the row's own spelling, then the cached Chinese one,
+    decided by `company_name.display_name`); only the source moved from a projection
+    over 44k `earnings` rows to the 10k-row index the sync stages refresh.
+    """
     resp, executed = _call({
         "FROM managed_watchlist": [],
-        "LEFT JOIN authoritative_name": [
+        "LEFT JOIN symbol_search_dim": [
             {"symbol": "AAPL", "market": "US", "row_name": "Apple", "cached_name": "苹果"},
             {"symbol": "NVDA", "market": "US", "row_name": "", "cached_name": None},
         ],
@@ -189,7 +195,7 @@ def test_names_come_from_the_authoritative_row_per_symbol():
     names = {item["symbol"]: item["company_name"] for item in resp.json()["items"]}
     assert names == {"AAPL": "苹果", "NVDA": "", "0700.HK": ""}
     # One statement, both markets, no per-symbol round trip.
-    name_calls = [c for c in executed if "LEFT JOIN authoritative_name" in c[0]]
+    name_calls = [c for c in executed if "LEFT JOIN symbol_search_dim" in c[0]]
     assert len(name_calls) == 1
     assert name_calls[0][1]["symbols"] == ["0700.HK", "AAPL", "NVDA"]
     assert name_calls[0][1]["markets"] == ["HK", "US", "US"]

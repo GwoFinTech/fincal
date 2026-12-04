@@ -40,17 +40,18 @@ from app import config, db, sync_audit  # noqa: E402
 
 PIPELINE = ROOT / "scripts" / "sync_all.sh"
 
-#: The stages the pipeline drives, with the script that owns each one.
-STAGE_SCRIPTS = {
-    "longbridge": "scripts/sync_earnings.py",
-    "futu": "scripts/sync_futu.py",
-    "stock_names": "scripts/sync_stock_names.py",
-    "consensus": "scripts/sync_consensus.py",
-    "prediction": "scripts/predict_earnings.py",
-}
+#: The stages the pipeline drives, with the script that owns each one. Imported from
+#: the application registry rather than copied: this file used to hold its own copy,
+#: so adding a stage meant editing two lists that no test compared to each other.
+from app.freshness import STAGE_SCRIPTS  # noqa: E402
 
 #: An on-demand script outside the pipeline; its budget lives in the same table.
 OFF_PIPELINE_SCRIPTS = {"futu_eps_field_fix": "scripts/fix_futu_eps_field.py"}
+
+#: The registry must not grow a stage the shell does not drive (or vice versa) — the
+#: two drift checks below only bite when both sides are read from one source.
+assert set(STAGE_SCRIPTS) >= {"longbridge", "futu", "stock_names", "consensus",
+                              "prediction"}
 
 _RUN_STAGE = re.compile(
     r'run_stage\s+(?P<stage>\w+)\s+"\$\{(?P<var>TIMEOUT_[A-Z_]+)\}"\s+'
@@ -247,12 +248,31 @@ class HeartbeatThrottleTests(TestCase):
     def test_the_default_interval_is_never_per_symbol(self):
         self.assertGreaterEqual(sync_audit.HEARTBEAT_MIN_INTERVAL_SECONDS, 60.0)
 
+    #: Stages whose work is a single statement, so there is no loop to heartbeat — a
+    #: progress beat inside one 400 ms INSERT would only age the audit row artificially.
+    SINGLE_STATEMENT_STAGES = {"search_index"}
+
     def test_every_pipeline_stage_heartbeats_its_long_loop(self):
         for stage, relative in STAGE_SCRIPTS.items():
+            if stage in self.SINGLE_STATEMENT_STAGES:
+                continue
             source = (ROOT / relative).read_text()
             with self.subTest(stage=stage):
                 self.assertIn("HeartbeatThrottle(", source)
                 self.assertIn(".maybe(", source)
+
+    def test_an_exempted_stage_really_has_no_loop(self):
+        """The exemption holds only while the stage stays loop-free.
+
+        The moment a stage grows a per-symbol loop the heartbeat guard has to apply
+        again, otherwise a hung provider call leaves a `running` row that ages from
+        nothing — the failure mode the guard exists for (Issue #78).
+        """
+        for stage in self.SINGLE_STATEMENT_STAGES:
+            source = (ROOT / STAGE_SCRIPTS[stage]).read_text()
+            body = source.split("def main", 1)[-1].split("except", 1)[0]
+            with self.subTest(stage=stage):
+                self.assertNotIn("for ", body)
 
 
 # ── a dropped terminal state is visible ────────────────────────────────────

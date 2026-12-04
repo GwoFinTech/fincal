@@ -103,7 +103,7 @@ def test_text_that_is_not_a_code_is_not_canonicalised(typed):
 
 
 def test_the_statement_matches_the_canonical_spelling():
-    where = _SEARCH_SQL.split("FROM named", 1)[1].split("ORDER BY", 1)[0]
+    where = _SEARCH_SQL.split("FROM symbol_search_dim", 1)[1].split("ORDER BY", 1)[0]
     assert "symbol = %(canon)s" in where
 
 

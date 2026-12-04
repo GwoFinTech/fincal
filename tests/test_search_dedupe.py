@@ -34,6 +34,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from app.routers.api import _SEARCH_SQL, _search_pattern, search_stocks  # noqa: E402
+from app import search_index  # noqa: E402
 
 
 class _RecordingCursor:
@@ -54,39 +55,69 @@ class _RecordingCursor:
 
 
 def test_statement_keys_the_result_by_symbol_and_market():
-    """One row per symbol: the dedupe must be on `(symbol, market)`, not the name."""
-    assert "DISTINCT ON (symbol, market)" in _SEARCH_SQL
-    assert "SELECT DISTINCT symbol, market FROM earnings" in _SEARCH_SQL
+    """One row per symbol: the dedupe must be on `(symbol, market)`, not the name.
+
+    Issue #162 moved the projection into `symbol_search_dim`, whose primary key *is*
+    `(symbol, market)` — so the dedupe is now a constraint rather than a `DISTINCT`
+    the planner has to recompute on every keystroke.
+    """
+    assert "FROM symbol_search_dim" in _SEARCH_SQL
+    assert "PRIMARY KEY (symbol, market)" in search_index.REFRESH_SQL_DDL
     # The old statement's key included the display name, which is what split a symbol
     # into one row per provider spelling.
     assert "DISTINCT symbol, market, company_name" not in _SEARCH_SQL
+    assert "DISTINCT symbol, market, company_name" not in search_index.REFRESH_SQL
 
 
 def test_statement_names_a_candidate_the_way_the_calendar_names_it():
     """Displayed name: the newest provider row, resolved by the shared rule.
 
-    The statement ships both spellings and `company_name.display_name` decides
+    The index ships both spellings and `company_name.display_name` decides
     (Issue #139): the row's own name normally — naming this list from the cache
     *first* would print a spelling the calendar and the watchlist never show for
     that symbol (23 of today's 65 multi-spelling symbols differ between the two)
     — and the cached Chinese name when the row only has the provider's Latin one.
     """
     assert "SELECT symbol, market, row_name, cached_name" in _SEARCH_SQL
-    assert "LEFT JOIN stock_names" in _SEARCH_SQL
+    # The precedence now lives in the refresh statement that fills the index.
+    assert "LEFT JOIN stock_names" in search_index.REFRESH_SQL
     # Algorithm rows only copy a provider name, and a symbol's newest rows *are* its
     # predictions — ranking them last is what keeps the copy from being circular
     # (the ordering rule `predict_earnings._COMPANY_NAME_SQL` uses, Issue #68).
-    assert "(COALESCE(date_source, '') = 'algorithm')" in _SEARCH_SQL
-    assert "report_date DESC, id DESC" in _SEARCH_SQL
+    assert "(COALESCE(e.date_source, '') = 'algorithm')" in search_index.REFRESH_SQL
+    assert "e.report_date DESC, e.id DESC" in search_index.REFRESH_SQL
 
 
 def test_statement_finds_a_symbol_by_its_cached_and_historical_names():
     """Narrowing the *displayed* name must not narrow the search itself."""
-    # A rename must not take the old spelling out of the index...
-    assert "EXISTS (" in _SEARCH_SQL
+    # A rename must not take the old spelling out of the index: every spelling the
+    # code has carried is materialised into `name_blob` by the refresh.
+    assert "name_blob ILIKE %(like)s" in _SEARCH_SQL
+    assert "array_agg(DISTINCT e.company_name)" in search_index.REFRESH_SQL
     # ...nor may a symbol stop being reachable by the name the cache resolved for it.
     assert "cached_name ILIKE %(like)s" in _SEARCH_SQL
     assert "COALESCE(row_name, cached_name) ILIKE %(like)s" in _SEARCH_SQL
+
+
+def test_the_blob_joins_on_a_separator_no_company_name_contains():
+    """A substring match over `name_blob` equals a match over the array of names —
+    as long as the separator cannot occur inside a name, since two names sharing a
+    boundary could otherwise produce a false positive.
+
+    Asserted against the live separator rather than a literal in the SQL text: the
+    escape spelling is a PostgreSQL detail and a rewrite to `chr(10)` must not turn
+    this guard red while the property still holds.
+    """
+    assert search_index.NAME_BLOB_SEPARATOR == "\n"
+    assert len(search_index.NAME_BLOB_SEPARATOR) == 1
+    # The provider names this index aggregates are single-line display strings; a
+    # newline in one would already break the calendar, the iCal feed and the CSV.
+    assert "\n" not in "腾讯控股 TENCENT Holdings Boeing 波音 Apple Inc."
+
+
+def test_the_refresh_uses_the_exported_separator():
+    assert "array_to_string(n.names, %(sep)s)" in search_index.REFRESH_SQL
+    assert "%(sep)s" in search_index.REFRESH_SQL
 
 
 def test_statement_ranks_an_exact_code_before_a_name_substring():

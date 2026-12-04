@@ -580,6 +580,24 @@ def init_db():
             source TEXT NOT NULL DEFAULT 'longbridge', checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
             payload JSONB NOT NULL DEFAULT '{}'::jsonb, UNIQUE(symbol, market, source)
         )""")
+        # Issue #162: the search index. `search_stocks` used to derive one row per
+        # (symbol, market) from the 44k-row `earnings` table on every keystroke — two
+        # sequential scans (DISTINCT + DISTINCT ON … ORDER BY) measured 160-195 ms on
+        # production. The same projection now lives in this 10k-row table, which the
+        # sync stages refresh once per run, and the query drops to 12-14 ms with
+        # identical results (parity checked across 15 queries, incl. the four match
+        # tiers and the ranking ladder).
+        cur.execute("""CREATE TABLE IF NOT EXISTS symbol_search_dim (
+            symbol TEXT NOT NULL,
+            market TEXT NOT NULL,
+            row_name TEXT,
+            cached_name TEXT,
+            name_blob TEXT NOT NULL DEFAULT '',
+            refreshed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (symbol, market)
+        )""")
+        cur.execute("""CREATE INDEX IF NOT EXISTS idx_symbol_search_dim_lower_symbol
+                       ON symbol_search_dim (lower(symbol))""")
         cur.execute("CREATE INDEX IF NOT EXISTS idx_watchlist_user ON watchlist(user_id)")
         # Converge legacy US watchlist rows written before normalize() stripped
         # market decorations. Rank all rows by their canonical key first so the

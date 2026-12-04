@@ -46,6 +46,8 @@ SYNC_STAGES: tuple[str, ...] = (
     "stock_names",
     "consensus",
     "prediction",
+    # Issue #162: last, because it projects the tables every stage above writes.
+    "search_index",
 )
 
 STAGE_SCRIPTS: dict[str, str] = {
@@ -54,6 +56,10 @@ STAGE_SCRIPTS: dict[str, str] = {
     "stock_names": "scripts/sync_stock_names.py",
     "consensus": "scripts/sync_consensus.py",
     "prediction": "scripts/predict_earnings.py",
+    # Issue #162: the search index projection. It reads the tables the stages above
+    # write, so it must run last; registering it here is what keeps
+    # tests/test_sync_freshness.py honest about the pipeline's real stage list.
+    "search_index": "scripts/refresh_search_index.py",
 }
 
 # Derived tables that are rendered to users, with their freshness column.

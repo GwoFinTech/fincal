@@ -379,6 +379,9 @@ STAGE_TIMEOUT_SECONDS = {
     "stock_names": 900,
     "consensus": 2400,
     "prediction": 600,
+    # Issue #162: one statement over 10k rows (~400 ms measured); the budget is
+    # generous because a TRUNCATE+INSERT under load is still I/O, not CPU.
+    "search_index": 120,
     # Not a pipeline stage: the on-demand EPS field refill re-reads the same
     # Futu interface as the `futu` stage, with the same budget.
     "futu_eps_field_fix": 1500,

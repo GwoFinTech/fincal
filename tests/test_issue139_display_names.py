@@ -230,7 +230,7 @@ class TestIcal:
 
 class TestSearch:
     def test_the_projection_carries_both_spellings(self):
-        where = api._SEARCH_SQL.split("FROM named", 1)[1]
+        where = api._SEARCH_SQL.split("FROM symbol_search_dim", 1)[1]
         assert "row_name" in where and "cached_name" in where
 
     def test_a_chinese_hit_displays_the_chinese_name(self):

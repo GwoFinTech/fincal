@@ -29,6 +29,15 @@ async def lifespan(app: FastAPI):
     db.init_db()
     from .earnings import seed_earnings_if_empty
     seed_earnings_if_empty()
+    # Issue #162: the search index is a projection of `earnings` + `stock_names`,
+    # refreshed by the last sync stage. Rebuild it here so a fresh deployment (or a
+    # database restored without the index) can answer `/api/search` before the next
+    # sync runs; ~400 ms, once per process start.
+    from . import search_index
+    try:
+        search_index.refresh_search_index()
+    except Exception as exc:  # noqa: BLE001 - never block startup on a cache
+        logger.warning("search index refresh at startup failed: %s", exc)
     # Recover stale sync runs from previous process (issue #3)
     from .sync_audit import recover_stale_runs
     recover_stale_runs()
