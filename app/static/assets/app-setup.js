@@ -1784,6 +1784,12 @@
     // 阈值与后端 `SYNC_STAGE_STALE_AFTER_HOURS`（默认 192h = 8 天）同源，
     // tests/test_issue153_estimate_freshness.py 钉住两边一致（同 #78 的做法）。
     const ESTIMATE_STALE_DAYS = 8;
+    // Issue #166: the calendar the estimate age is counted on. Provider
+    // timestamps carry `+08:00` and the iCal feed declares
+    // `X-WR-TIMEZONE:Asia/Shanghai`, so a reader in another zone must still see
+    // the same 「N 天前」 as the panel's own data — and the 8-day threshold must
+    // mean the same thing everywhere.
+    const ESTIMATE_ZONE_OFFSET_MS = 8 * 3600 * 1000;
     // 按日历天算，不按满 24 小时：11-08 21:01 采集的数在 11-24 08:40 读是
     // 「16 天前」，即使只过了 15 天 11 小时——读者拿日期对，不拿小时数对。
     // `now` 只为测试注入，模板只传时间戳。
@@ -1792,10 +1798,29 @@
       const then = new Date(value);
       if (isNaN(then.getTime())) return null;
       const ref = now instanceof Date ? now : new Date();
-      const startOfDay = d => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-      const days = Math.round((startOfDay(ref) - startOfDay(then)) / 86400000);
+      // Calendar days **in the product's own zone**, not the reader's. The old
+      // version used `getFullYear/getMonth/getDate`, which resolve in the browser's
+      // local zone: on a UTC machine `2026-11-16T00:00+08:00` reads as Nov 15, so
+      // the age came out one day too high and a row sitting exactly on the 8-day
+      // threshold was reported stale in one zone and fresh in another. The provider
+      // stamps are `+08:00` and the feed declares `X-WR-TIMEZONE:Asia/Shanghai`, so
+      // that is the calendar the age has to be counted on.
+      const days = estimateDayNumber(ref) - estimateDayNumber(then);
       // 上游时钟稍快时时间戳会落在「未来」：算 0 天，不能说「-1 天前」。
       return days < 0 ? 0 : days;
+    }
+    // The ordinal day number of an instant on the Asia/Shanghai calendar.
+    function estimateDayNumber(d) {
+      return Math.floor((d.getTime() + ESTIMATE_ZONE_OFFSET_MS) / 86400000);
+    }
+    // The same calendar, rendered. `getFullYear/getMonth/getDate` would print the
+    // reader's local date, so the note said 「11/16（7 天前）」 on a UTC machine —
+    // an age and a date that contradict each other because they were counted on two
+    // different calendars.
+    function estimateYmd(d) {
+      const shifted = new Date(d.getTime() + ESTIMATE_ZONE_OFFSET_MS);
+      return shifted.getUTCFullYear() + '/' + (shifted.getUTCMonth() + 1)
+        + '/' + shifted.getUTCDate();
     }
     // Issue #158: 两个时间戳不是一回事——`estimate_as_of` 是「值最后变化」（写入端
     // 只在数值变了才推它），`estimate_collected_at` 是「最后一次读到它」（快照表的
@@ -1820,9 +1845,8 @@
     function estimateFreshnessNote(value, now) {
       const days = estimateAgeDays(value, now);
       if (days == null) return '';
-      const d = new Date(value);
-      const ymd = d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate();
-      const note = '预期值采集于 ' + ymd + '（' + days + ' 天前）';
+      const note = '预期值采集于 ' + estimateYmd(new Date(value))
+        + '（' + days + ' 天前）';
       if (days < ESTIMATE_STALE_DAYS) return note;
       return note + '，已 ' + days + ' 天未更新，每周同步近期失败，这个数可能不是最新的';
     }
@@ -1846,8 +1870,7 @@
         const stamp = estimateStamp(e);
         const days = estimateAgeDays(stamp, now);
         if (days == null) continue;
-        const d = new Date(stamp);
-        stamps.push([days, d.getFullYear() + '/' + (d.getMonth() + 1) + '/' + d.getDate()]);
+        stamps.push([days, estimateYmd(new Date(stamp))]);
       }
       return stamps;
     }
@@ -1958,7 +1981,7 @@
       ebitPair, ebitPairNote, ebitEstimate, ebitActual, ebitSurplus,
       netIncomePair, netIncomePairNote, netIncomeEstimate, netIncomeActual,
       netIncomeSurplus, metricPair, metricEstimate, metricActual, metricSurplus,
-      surplusClass, cellCurrency, rowCurrencyLabel,
+      surplusClass, cellCurrency, rowCurrencyLabel, estimateYmd,
       hasComparison, comparisonNote, comparisonUnavailable, attributionNote,
       growthValue, growthReason, growthNote, growthCell, growthSuppressedNote,
       growthSourceLabel, growthTrendPoints, growthBarWidth, growthBarDirection,
