@@ -807,8 +807,10 @@ def ensure_fiscal_identity_index() -> bool:
     naming the reconciliation script) while duplicates remain — otherwise
     ``init_db()`` would abort at startup on any pre-existing installation.  The
     check runs in its own transaction, so a failed build cannot poison the
-    schema transaction above.  It converges automatically: after
-    ``scripts/reconcile_fiscal_rows.py --apply`` the next startup creates it.
+    schema transaction above.  It converges automatically: once the duplicate
+    rows are merged the next startup creates it.  The one-off merge script that
+    used to do this (``scripts/reconcile_fiscal_rows.py``) is archived under
+    ``/root/fincal-archive/`` — see the warning below for what to do by hand.
     """
     from psycopg2 import errors
 
@@ -827,9 +829,10 @@ def ensure_fiscal_identity_index() -> bool:
             if duplicates:
                 logger.warning(
                     "fiscal identity index not created: %d confirmed duplicate "
-                    "fiscal period(s) still present — run "
-                    "scripts/reconcile_fiscal_rows.py (dry-run first, then --apply) "
-                    "to merge them (Issue #50)",
+                    "fiscal period(s) still present — one row per announcement must "
+                    "survive; merge them by hand (keep the row with the authoritative "
+                    "report_date and set the other row's fiscal_year/fiscal_quarter to "
+                    "NULL), then restart (Issue #50)",
                     duplicates,
                 )
                 return False

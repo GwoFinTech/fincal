@@ -118,9 +118,10 @@ AND COALESCE(actual_source, 'unknown') IN {_REPLACEABLE_SOURCES_SQL}
 def read_statement_field(report: dict, labels) -> futu_webapi.StatementField:
     """Resolve one metric from a statement report by label (Issue #145).
 
-    Thin wrapper so the existing callers (the sync's actuals stage and
-    ``scripts/fix_futu_eps_field.py --verify``) keep one entry point while the
-    resolution rule lives next to the transport that needs it.
+    Thin wrapper so the sync's actuals stage keeps one entry point while the
+    resolution rule lives next to the transport that needs it.  (The one-off
+    ``fix_futu_eps_field.py --verify`` caller is archived; the rule itself is
+    still exercised by the sync and by tests/test_fix_futu_eps_field.py.)
     """
     return futu_webapi.select_statement_field(report, labels)
 
