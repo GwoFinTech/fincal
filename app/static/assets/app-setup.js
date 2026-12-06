@@ -92,6 +92,28 @@
     });
   }
 
+  // An empty digest still owes the reader the other half of the question —
+  // 「那下一场是谁」 (Issue #166). Pick the earliest row *after* the horizon
+  // from the same loaded batch and the same scope, so the digest can never
+  // name a date the calendar did not load. Predicted dates count: the grid
+  // already marks those rows 「预测」, and hiding them would invent a gap that
+  // is not there.
+  function weekAheadNextUp(rows, afterYmd, isMine) {
+    const rank = (e) => BEFORE_AFTER_RANK[e.before_after] ?? 2;
+    let best = null;
+    for (const e of rows || []) {
+      const date = e && e.report_date;
+      if (!date || date <= afterYmd) continue;
+      if (isMine && !isMine(e)) continue;
+      if (!best || date < best.report_date
+        || (date === best.report_date
+          && (rank(e) - rank(best) || String(e.symbol).localeCompare(String(best.symbol))) < 0)) {
+        best = e;
+      }
+    }
+    return best;
+  }
+
   // ══════════════════════════════════════════════════════════════════
   // Composables (Issue #13 — domain logic extracted from setup)
   // ══════════════════════════════════════════════════════════════════
@@ -2089,12 +2111,21 @@
         const groups = covered
           ? weekAheadGroups(earnings.value, today, horizonEnd, mineOnly ? wl.isMine : null, gridDates)
           : [];
+        // Issue #166: an empty week has no exit. The next loaded row after the
+        // horizon is the exit, and it is only worth naming when the week really
+        // is empty — a week with events keeps the digest it already had.
+        const nextUp = covered && !groups.length
+          ? weekAheadNextUp(earnings.value, horizonEnd, mineOnly ? wl.isMine : null)
+          : null;
         return {
           covered,
           mineOnly,
           total: groups.reduce((sum, group) => sum + group.total, 0),
           rangeLabel: monthDayLabel(today) + ' → ' + monthDayLabel(horizonEnd),
           groups,
+          nextUp,
+          nextUpLabel: nextUp ? monthDayLabel(nextUp.report_date) : '',
+          nextUpWhen: nextUp ? monthDayWeekday(nextUp.report_date) : '',
         };
       });
 

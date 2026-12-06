@@ -186,6 +186,11 @@
     .week-eps { width: 52px; text-align: right; flex-shrink: 0; }
     .week-more { color: var(--primary-light); cursor: pointer; padding: 2px 0 0 4px; }
     .week-more:hover { text-decoration: underline; }
+    /* Issue #166: the empty week's exit is a link inside the sentence, not a
+       full-width row — it must wrap with the line on a 390px screen. */
+    .week-next { display: inline; background: transparent; border: 0; padding: 0 2px; font: inherit; color: var(--primary-light); cursor: pointer; text-align: left; max-width: 100%; }
+    .week-next:hover { text-decoration: underline; }
+    .week-next:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 1px; border-radius: 3px; }
     /* The company name is the only elastic part of a row: it truncates first. */
     .week-row .week-company { max-width: 150px; }
     @media (max-width: 420px) { .week-row .week-company { max-width: 96px; } }
@@ -619,6 +624,10 @@
             <span v-else-if="!earningsLoaded" class="text-[11px]" style="color:var(--text-muted);">读取中…</span>
             <span v-else-if="loading && !earnings.length" class="text-[11px]" style="color:var(--text-muted);">读取中…</span>
             <span v-else-if="weekAhead.total" class="text-[12px] font-semibold">{{ weekAhead.total }} 场</span>
+            <!-- Issue #166: an empty week must still answer 「那下一场是谁」. The
+                 date comes from the same loaded batch, so it can never point at
+                 a week the calendar has not fetched. -->
+            <span v-else-if="weekAhead.nextUp" class="text-[11px] truncate" style="color:var(--text-muted);">本周无 · 下一场 {{ weekAhead.nextUpLabel }}</span>
             <span v-else class="text-[11px]" style="color:var(--text-muted);">本周无财报</span>
             <svg class="w-3.5 h-3.5" :style="weekAheadOpen ? 'transform:rotate(180deg);' : ''" style="color:var(--text-muted);" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7"/></svg>
           </span>
@@ -628,7 +637,13 @@
           <p v-else-if="error" class="pt-3 text-[12px]" style="color:#f87171;">本周财报读取失败：{{ error }}</p>
           <div v-else-if="!earningsLoaded" class="flex items-center gap-2 pt-3 text-[12px]" style="color:var(--text-muted);"><div class="spinner" style="width:14px;height:14px;"></div> 加载中…</div>
           <div v-else-if="loading && !earnings.length" class="flex items-center gap-2 pt-3 text-[12px]" style="color:var(--text-muted);"><div class="spinner" style="width:14px;height:14px;"></div> 加载中…</div>
-          <p v-else-if="!weekAhead.total" class="pt-3 text-[12px]" style="color:var(--text-muted);">本周无财报{{ weekAhead.mineOnly ? '（你的自选）' : '' }}。</p>
+          <p v-else-if="!weekAhead.total" class="pt-3 text-[12px]" style="color:var(--text-muted);">
+            本周无财报{{ weekAhead.mineOnly ? '（你的自选）' : '' }}。<template v-if="weekAhead.nextUp">下一场：<button
+              type="button" class="week-next"
+              :aria-label="(weekAhead.nextUpWhen + ' ' + weekAhead.nextUp.symbol + ' ' + (weekAhead.nextUp.company_name || '') + ' 查看详情').trim()"
+              @click="selectWeekEarning(weekAhead.nextUp)"
+            ><span v-if="weekAhead.nextUp.is_predicted" class="predicted-tag">预</span> {{ weekAhead.nextUpWhen }} <span class="font-semibold">{{ weekAhead.nextUp.symbol }}</span> {{ weekAhead.nextUp.company_name || '—' }} →</button></template>
+          </p>
           <div v-else>
             <div v-for="group in weekAhead.groups" :key="group.date" class="pt-3">
               <div class="flex items-baseline justify-between gap-2">
