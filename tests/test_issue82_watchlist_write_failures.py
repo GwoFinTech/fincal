@@ -112,7 +112,11 @@ sandbox.fetch = async (path, init = {}) => {
   const method = init.method || 'GET';
   calls.push({ method, path });
   if (path.startsWith('/api/watchlist') && method !== 'GET') {
-    return plan.throw ? Promise.reject(new Error(plan.throw)) : respond(plan.status, plan.body);
+    return plan.throw
+      ? Promise.reject(plan.throw_type === 'TypeError'
+          ? new TypeError(plan.throw)   // what `fetch` rejects with in a browser
+          : new Error(plan.throw))
+      : respond(plan.status, plan.body);
   }
   if (path === '/api/watchlist') return respond(200, list);
   if (path === '/api/me') return respond(200, { id: 9999, name: 'probe', ical_url: '/ical/x' });
@@ -270,9 +274,13 @@ class TestWriteFailuresInTheRealSetup(TestCase):
         self.assertEqual(result["searchResults"], [], "a failed add must not clear the results")
 
     def test_network_failure_is_reported_too(self):
-        result = run_probe("add", {"throw": "Failed to fetch"})
+        # Issue #168: a browser's transport failure is a TypeError whose message
+        # is the English `Failed to fetch`; the surface must stay Chinese and
+        # still attribute the failure to the write.
+        result = run_probe("add", {"throw": "Failed to fetch", "throw_type": "TypeError"})
         self.assertNotIn("已添加", result["toast"])
-        self.assertIn("Failed to fetch", result["writeError"] or "")
+        self.assertIn("网络连接失败", result["writeError"] or "")
+        self.assertNotIn("Failed to fetch", result["writeError"] or "")
 
     def test_401_remove_does_not_claim_success(self):
         result = run_probe("remove", {"status": 401, "body": {"detail": "Not authenticated"}},

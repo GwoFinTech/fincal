@@ -149,6 +149,20 @@
       return body || `HTTP ${status}`;
     }
 
+    // Issue #168: `fetch` rejects with a TypeError whose message is the
+    // browser's own English 「Failed to fetch」. On a Chinese page that leaked a
+    // second language into the error bar and the toast, right next to a failed
+    // search that then claimed 「未找到匹配标的」. The transport failure has one
+    // honest Chinese sentence; every other error keeps its own text (an HTTP
+    // status already went through `apiErrorText`).
+    const NETWORK_ERROR_TEXT = '网络连接失败，请检查网络后重试';
+    function apiErrorMessage(e) {
+      // `name` rather than `instanceof`: a probe VM and the page can hold
+      // different TypeError constructors, but the name is the same.
+      if (e && (e.name === 'TypeError' || e instanceof TypeError)) return NETWORK_ERROR_TEXT;
+      return (e && e.message) || String(e);
+    }
+
     // ``expectOk: true`` marks a *write* (Issue #82). A 401/404 answers with a
     // visible, attributable ``writeError`` instead of a silent ``null``, the
     // message never lands in the read surface, and the caller is handed the same
@@ -178,9 +192,10 @@
         // previous search on every keystroke (Issue #131), and nobody should see
         // a 「请求失败: aborted」 toast for their own next key.
         if (e && e.name === 'AbortError') return null;
-        if (expectOk) writeError.value = '本次改动未生效：' + e.message;
-        else error.value = e.message;
-        showToast('请求失败: ' + e.message);
+        const message = apiErrorMessage(e);
+        if (expectOk) writeError.value = '本次改动未生效：' + message;
+        else error.value = message;
+        showToast('请求失败: ' + message);
         return null;
       }
     }
@@ -641,6 +656,11 @@
     const searchQuery = ref('');
     const searchResults = ref([]);
     const searchLoading = ref(false);
+    // Issue #168: `apiFetch` answers `null` on a failed request, and
+    // `data || []` turned 「the request never reached the server」 into 「no such
+    // symbol」 — a factual claim the page had no evidence for. A separate flag
+    // keeps the two states apart; only the failure branch says so.
+    const searchFailed = ref(false);
 
     // Issue #56: the watchlist table ("下次财报 / EPS 预期 / 营收预期") owns its
     // data. It used to reuse the calendar's `earnings` ref, whose window is the
@@ -701,7 +721,8 @@
       clearTimeout(searchTimer);
       if (searchController) searchController.abort();
       const seq = ++searchSeq;
-      if (searchQuery.value.length < 1) { searchResults.value = []; searchLoading.value = false; return; }
+      if (searchQuery.value.length < 1) { searchResults.value = []; searchFailed.value = false; searchLoading.value = false; return; }
+      searchFailed.value = false; // a new query supersedes the last failure
       searchLoading.value = true;
       searchTimer = setTimeout(async () => {
         const controller = new AbortController();
@@ -710,6 +731,9 @@
         const data = await apiFetch(`/api/search?q=${encodeURIComponent(query)}`, { signal: controller.signal });
         if (seq !== searchSeq) return; // a newer keystroke owns the results now
         if (searchController === controller) searchController = null;
+        // An abort lands here as `null` too, but only after the next keystroke
+        // incremented the sequence — so the stale guard above already returned.
+        searchFailed.value = data === null;
         searchResults.value = data || [];
         searchLoading.value = false;
       }, 300);
@@ -766,7 +790,7 @@
     }
 
     return {
-      watchlist, watchlistLoaded, searchQuery, searchResults, searchLoading,
+      watchlist, watchlistLoaded, searchQuery, searchResults, searchLoading, searchFailed,
       usWatchlist, hkWatchlist, nextEarnings, nextBySymbol,
       loadWatchlist, loadNextEarnings, doSearch, addToWatchlist, removeFromWatchlist,
       isMine, toggleWatchlist, watchlistInsight,
@@ -1216,6 +1240,9 @@
     const historyQuery = ref('');
     const historyResults = ref([]);
     const historySearchLoading = ref(false);
+    // Issue #168: same split as the watchlist box — a failed `/api/search` is
+    // not 「未找到匹配标的」, and on this page it used to be total silence.
+    const historySearchFailed = ref(false);
     let searchTimer = null;
     let searchController = null;
     let searchSeq = 0;
@@ -1281,7 +1308,8 @@
       if (searchController) searchController.abort();
       const seq = ++searchSeq;
       const query = historyQuery.value.trim();
-      if (!query) { historyResults.value = []; historySearchLoading.value = false; return; }
+      if (!query) { historyResults.value = []; historySearchFailed.value = false; historySearchLoading.value = false; return; }
+      historySearchFailed.value = false; // a new query supersedes the last failure
       historySearchLoading.value = true;
       searchTimer = setTimeout(async () => {
         const controller = new AbortController();
@@ -1290,6 +1318,7 @@
           { signal: controller.signal });
         if (seq !== searchSeq) return; // a newer keystroke owns the results now
         if (searchController === controller) searchController = null;
+        historySearchFailed.value = data === null;
         historyResults.value = data || [];
         historySearchLoading.value = false;
       }, 300);
@@ -1303,7 +1332,7 @@
 
     return {
       historySymbol, historyTitle, historyMarket, historyPrimary, historyPeriods, historyLoading,
-      historyQuery, historyResults, historySearchLoading,
+      historyQuery, historyResults, historySearchLoading, historySearchFailed,
       loadSymbolHistory, doHistorySearch, openSymbol,
     };
   }
@@ -2519,7 +2548,7 @@
         selectEarning: (e, day) => cal.selectEarning(e, day, apiFetch),
         // Watchlist
         watchlist: wl.watchlist, searchQuery: wl.searchQuery, searchResults: wl.searchResults,
-        searchLoading: wl.searchLoading, usWatchlist: wl.usWatchlist, hkWatchlist: wl.hkWatchlist,
+        searchLoading: wl.searchLoading, searchFailed: wl.searchFailed, usWatchlist: wl.usWatchlist, hkWatchlist: wl.hkWatchlist,
         doSearch: wl.doSearch, addToWatchlist: wl.addToWatchlist, removeFromWatchlist: wl.removeFromWatchlist,
         toggleWatchlist: wl.toggleWatchlist, isMine: wl.isMine,
         watchlistInsight: wl.watchlistInsight,
@@ -2557,6 +2586,7 @@
         historyPrimary: hist.historyPrimary,
         historyLoading: hist.historyLoading, historyQuery: hist.historyQuery,
         historyResults: hist.historyResults, historySearchLoading: hist.historySearchLoading,
+        historySearchFailed: hist.historySearchFailed,
         openSymbol: hist.openSymbol, doHistorySearch: hist.doHistorySearch,
         // System universe (read-only)
         systemUniverse: su.systemUniverse, universeLoading: su.universeLoading,
