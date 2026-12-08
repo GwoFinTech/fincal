@@ -162,6 +162,7 @@ def test_export_csv_headers_include_provenance_and_consensus():
         "company_name_en": "Apple",
         "report_date": "2026-07-30", "report_type": "Q",
         "fiscal_year": 2026, "fiscal_quarter": 3,
+        "fiscal_identity_source": "provider",
         "before_after": "after", "eps_estimate": None, "eps_actual": 1.45,
         "revenue_estimate": None, "revenue_actual": 95000,
         "is_predicted": False,

@@ -102,6 +102,7 @@ def _lb_row(**overrides) -> tuple:
     values = dict(symbol="BBAR", market="US", company_name="BBAR",
                   report_date=FUTURE.isoformat(), report_type="Q",
                   fiscal_year=2026, fiscal_quarter=3,
+                  fiscal_identity_source="provider",
                   eps_estimate=1.71, eps_actual=1.90,
                   revenue_estimate=847280367.0, revenue_actual=1369164371.0,
                   before_after="after", estimate_currency="USD",

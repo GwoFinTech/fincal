@@ -295,21 +295,23 @@ class LongbridgeAttributionWriteTests(TestCase):
         rows = self._batch_for([{"infos": [self._info()]}])
         self.assertEqual(len(rows), 1)
         row = rows[0]
-        self.assertEqual(row[12], "USD", "estimate currency must travel with the estimate")
-        self.assertEqual(row[13], "USD", "a Longbridge actual is in the same currency")
-        self.assertEqual(row[14], "unknown")
-        self.assertEqual(row[15], "unknown")
+        self.assertEqual(_at(row, "estimate_currency"), "USD",
+                         "estimate currency must travel with the estimate")
+        self.assertEqual(_at(row, "actual_currency"), "USD",
+                         "a Longbridge actual is in the same currency")
+        self.assertEqual(_at(row, "estimate_basis"), "unknown")
+        self.assertEqual(_at(row, "actual_basis"), "unknown")
 
     def test_an_unstated_currency_is_recorded_as_unknown_not_assumed(self):
         rows = self._batch_for([{"infos": [self._info(currency=None)]}])
-        self.assertEqual(rows[0][12], "unknown")
-        self.assertEqual(rows[0][13], "unknown")
+        self.assertEqual(_at(rows[0], "estimate_currency"), "unknown")
+        self.assertEqual(_at(rows[0], "actual_currency"), "unknown")
 
     def test_the_actual_side_is_only_labelled_when_this_event_carries_it(self):
         info = self._info(eps_actual="")
         rows = self._batch_for([{"infos": [info]}])
-        self.assertEqual(rows[0][12], "USD")
-        self.assertIsNone(rows[0][13],
+        self.assertEqual(_at(rows[0], "estimate_currency"), "USD")
+        self.assertIsNone(_at(rows[0], "actual_currency"),
                           "an event without actuals must not label the row's Futu actual")
 
     def test_upsert_never_wipes_or_downgrades_a_stored_label(self):
@@ -361,8 +363,9 @@ class LongbridgeAttributionWriteTests(TestCase):
         info = self._info(eps_estimate="")
         rows = self._batch_for([{"infos": [info]}])
 
-        self.assertIsNone(rows[0][7], "the event carries no estimate value")
-        self.assertEqual(rows[0][12], "USD",
+        self.assertIsNone(_at(rows[0], "eps_estimate"),
+                          "the event carries no estimate value")
+        self.assertEqual(_at(rows[0], "estimate_currency"), "USD",
                          "the period's estimate may still be labelled by this event")
 
     def test_insert_columns_match_the_batch_width(self):
@@ -394,10 +397,21 @@ def _insert_sql(recorder) -> str:
     return [call["sql"] for call in recorder.calls if "INSERT INTO earnings " in call["sql"]][0]
 
 
+def _at(row, column: str):
+    """``row``'s value for ``column``, resolved by name.
+
+    Issue #168 added ``fiscal_identity_source`` to the batch tuple, which shifted
+    every hard-coded offset after it by one.  A positional assertion that now
+    reads its neighbour is worse than no assertion: it fails with a message about
+    an unrelated field, or passes while checking the wrong value.
+    """
+    return row[sync_earnings._BATCH_VALUE_COLUMNS.index(column)]
+
+
 def sync_earnings_tuple(estimate_currency=None, actual_currency=None, eps_actual=None,
                         eps_estimate=None):
     """One Longbridge batch tuple in the current layout (see ``flush_batch``)."""
-    return ("KTOS", "US", "Kratos", "2026-08-04", "Q", 2026, 2,
+    return ("KTOS", "US", "Kratos", "2026-08-04", "Q", 2026, 2, "provider",
             eps_estimate, eps_actual, None, None, "after",
             estimate_currency, actual_currency, "unknown", "unknown")
 

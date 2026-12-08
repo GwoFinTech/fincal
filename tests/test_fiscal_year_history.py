@@ -99,7 +99,7 @@ def test_a_march_year_end_half_year_keeps_its_fiscal_identity():
 
     rejected = sync_earnings.fiscal_period_for_event(
         "0303.HK", "HK", "2026-11-20", ext, window)
-    assert rejected == (None, None, False), (
+    assert rejected == (None, None, False, None), (
         "the month rule labels it FY2026 Q2, which is dated after the FY2026 Q4 "
         "release and has to be rejected"
     )
@@ -107,17 +107,19 @@ def test_a_march_year_end_half_year_keeps_its_fiscal_identity():
     fixed = sync_earnings.fiscal_period_for_event(
         "0303.HK", "HK", "2026-11-20", ext, window,
         {("0303.HK", "HK"): MARCH_YEAR_END})
-    assert fixed == (2027, 2, False)
+    assert fixed[:3] == (2027, 2, False)
 
 
 def test_a_japanese_adr_quarter_is_not_one_year_early():
     # FJTSY reports a March year-end: its Nov quarter is FY2027 Q2, not FY2026.
     closings = {("FJTSY", "US"): [{"fiscal_year": 2026, "report_date": "2026-04-28"}]}
 
-    year, quarter, skip = sync_earnings.fiscal_period_for_event(
+    year, quarter, skip, _source = sync_earnings.fiscal_period_for_event(
         "FJTSY", "US", "2026-11-10", {"period_type": "qf", "period": "2"}, {}, closings)
 
     assert (year, quarter, skip) == (2027, 2, False)
+    # Issue #168: this year comes from the closing history, not the month rule.
+    assert _source == 'derived_from_closings', _source
 
 
 # ── observability ───────────────────────────────────────────────────────────

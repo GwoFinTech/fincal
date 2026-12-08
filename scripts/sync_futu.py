@@ -692,6 +692,10 @@ _DATE_ROW_SAVEPOINT = "fincal_futu_row"
 _FUTU_DATE_UPSERT: dict[str, str] = {
     "fiscal_year": "CASE WHEN earnings.fiscal_year IS NULL THEN EXCLUDED.fiscal_year ELSE earnings.fiscal_year END",
     "fiscal_quarter": "CASE WHEN earnings.fiscal_quarter IS NULL THEN EXCLUDED.fiscal_quarter ELSE earnings.fiscal_quarter END",
+    # Issue #168: this stage never derives an identity - it takes the provider's own
+    # period - so every write declares ``provider``.  The ranking comes from
+    # ``fiscal`` so a Longbridge calendar guess cannot relabel a Futu declaration.
+    "fiscal_identity_source": fiscal.identity_upgrade_expression(),
     "before_after": "COALESCE(EXCLUDED.before_after, earnings.before_after)",
     "is_predicted": fiscal.IDENTITY_PROMOTION_VALUE,
     "company_name": "CASE WHEN earnings.company_name = '' THEN EXCLUDED.company_name ELSE earnings.company_name END",
@@ -707,7 +711,7 @@ _DATE_ASSIGNMENTS = ",\n    ".join(
 )
 
 _DATE_UPSERT_SQL = f"""INSERT INTO earnings (symbol, market, company_name, report_date, report_type,
-   fiscal_year, fiscal_quarter, before_after, date_source, date_status)
+   fiscal_year, fiscal_quarter, fiscal_identity_source, before_after, date_source, date_status)
 VALUES %s
 ON CONFLICT (symbol, market, report_date, report_type)
 DO UPDATE SET
@@ -1005,7 +1009,12 @@ def sync_earnings_dates(ctx, run_id: int, symbols: list[str],
                 pub_type = PUB_TYPE_MAP.get(int(row.get("pub_type", 0)))
                 # Futu confirms the date; no actuals fetched here yet, so status
                 # stays 'scheduled' until sync_actuals() marks it reported.
-                batch.append((symbol, market, "", pub_date_str, "Q", fy, fq, pub_type, "futu", "scheduled"))
+                batch.append((symbol, market, "", pub_date_str, "Q", fy, fq,
+                              fiscal.identity_source_for(
+                                  fiscal.IDENTITY_PROVIDER,
+                                  has_identity=(fy is not None and fq is not None),
+                              ),
+                              pub_type, "futu", "scheduled"))
                 stats.total += 1
         except Exception as e:
             stats.count_symbol(OUTCOME_FAILED)

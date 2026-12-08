@@ -99,6 +99,12 @@ class EarningItem(BaseModel):
     report_type: str = "Q"
     fiscal_year: int | None = None
     fiscal_quarter: int | None = None
+    #: Issue #169: which rule produced the identity above — ``provider``,
+    #: ``derived_from_closings``, ``calendar_heuristic`` or ``undeclared``.
+    #: ``None`` means the row predates the column, which is not the same as
+    #: ``undeclared`` (never had an identity).  Declared here because the read
+    #: path selects it and ``response_model`` drops anything it does not name.
+    fiscal_identity_source: str | None = None
     before_after: str | None = None
     eps_estimate: float | None = None
     eps_actual: float | None = None

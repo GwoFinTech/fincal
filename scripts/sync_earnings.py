@@ -104,6 +104,10 @@ _LONGBRIDGE_UPSERT: dict[str, str] = {
     "company_name": "EXCLUDED.company_name",
     "fiscal_year": "CASE WHEN earnings.fiscal_year IS NULL THEN EXCLUDED.fiscal_year ELSE earnings.fiscal_year END",
     "fiscal_quarter": "CASE WHEN earnings.fiscal_quarter IS NULL THEN EXCLUDED.fiscal_quarter ELSE earnings.fiscal_quarter END",
+    # Issue #168: provenance, so it follows the same rule as the values it
+    # describes — a label is evidence and is never downgraded.  ``fiscal`` renders
+    # the ranking so this file and the Futu stage cannot drift apart.
+    "fiscal_identity_source": fiscal.identity_upgrade_expression(),
     "eps_estimate": "COALESCE(EXCLUDED.eps_estimate, earnings.eps_estimate)",
     "eps_actual": "COALESCE(EXCLUDED.eps_actual, earnings.eps_actual)",
     "revenue_estimate": "COALESCE(EXCLUDED.revenue_estimate, earnings.revenue_estimate)",
@@ -169,6 +173,7 @@ _BATCH_VALUE_CASTS = {
     "symbol": "text", "market": "text", "company_name": "text",
     "report_date": "date", "report_type": "text",
     "fiscal_year": "integer", "fiscal_quarter": "integer",
+    "fiscal_identity_source": "text",
     "eps_estimate": "numeric", "eps_actual": "numeric",
     "revenue_estimate": "numeric", "revenue_actual": "numeric",
     "before_after": "text", "estimate_currency": "text",
@@ -630,7 +635,8 @@ def _parse_int(value) -> int | None:
 
 
 def _fiscal_year_for(market: str, fiscal_quarter: int, report_date: str, *,
-                     symbol: str = "", closings=None) -> int | None:
+                     symbol: str = "", closings=None,
+                     with_source: bool = False):
     """Derive a quarter's fiscal year from the symbol's own closing history.
 
     A fiscal year is closed by its annual report, so an event belongs to the year
@@ -639,43 +645,58 @@ def _fiscal_year_for(market: str, fiscal_quarter: int, report_date: str, *,
     whose annual report we have never seen: it is only correct for a December
     year-end, which is why 468 half-year reports of March/June year-end companies
     were labelled one year early and then rejected by the consistency check.
+
+    Issue #168: with ``with_source`` the result is ``(year, source)`` so the row
+    can record *which* rule produced the identity.  The two rules are not equally
+    trustworthy — the closing history is derived from the symbol's own annual
+    reports, the month heuristic is a guess that is only right for a December
+    year-end — and a column that said only 「has an identity」 would leave a reader
+    unable to tell them apart.
     """
     if closings is not None:
         from_history = fiscal.fiscal_year_after_closing(
             closings.get((symbol, market), ()), report_date
         )
         if from_history is not None:
-            return from_history
+            return (from_history, fiscal.IDENTITY_FROM_CLOSINGS) if with_source else from_history
     try:
         year = int(report_date[:4])
         month = int(report_date[5:7])
     except (TypeError, ValueError, IndexError):
-        return None
+        return (None, None) if with_source else None
     if market == "US":
-        if fiscal_quarter <= 2:
-            return year
-        return year - 1 if month <= 6 else year
-    if fiscal_quarter in (1, 2):
-        return year
-    return year - 1 if month <= 3 else year
+        derived = year if fiscal_quarter <= 2 else (year - 1 if month <= 6 else year)
+    elif fiscal_quarter in (1, 2):
+        derived = year
+    else:
+        derived = year - 1 if month <= 3 else year
+    return (derived, fiscal.IDENTITY_CALENDAR) if with_source else derived
 
 
 def _raw_fiscal_period(ext: dict, report_date: str, market: str, *,
-                       symbol: str = "", closings=None) -> tuple[int | None, int | None, str]:
-    """Read a Longbridge fiscal period without conflating event sequences."""
+                       symbol: str = "", closings=None
+                       ) -> tuple[int | None, int | None, str, str | None]:
+    """Read a Longbridge fiscal period without conflating event sequences.
+
+    The fourth element is the rule that produced the year (Issue #168):
+    ``IDENTITY_PROVIDER`` when Longbridge stated it, otherwise whichever
+    derivation ran.  ``None`` when the year itself is absent.
+    """
     period_type = str(ext.get("period_type") or "").strip().lower()
     fiscal_quarter = _parse_int(ext.get("period"))
     if fiscal_quarter not in (1, 2, 3, 4):
         fiscal_quarter = None
 
     fiscal_year = _parse_int(ext.get("fiscal_year") or ext.get("year"))
+    source = fiscal.IDENTITY_PROVIDER if fiscal_year is not None else None
     if fiscal_year is None and fiscal_quarter is not None:
         # Issue #113: the annual-report history outranks the month heuristic — a
         # June year-end company's Q1 is the calendar year's, a March year-end
         # company's is the year after its annual report.
-        fiscal_year = _fiscal_year_for(market, fiscal_quarter, report_date,
-                                       symbol=symbol, closings=closings)
-    return fiscal_year, fiscal_quarter, period_type
+        fiscal_year, source = _fiscal_year_for(market, fiscal_quarter, report_date,
+                                               symbol=symbol, closings=closings,
+                                               with_source=True)
+    return fiscal_year, fiscal_quarter, period_type, source
 
 
 class ClosingHistory(dict):
@@ -752,7 +773,7 @@ def build_fiscal_period_index(pages: list[dict], closings=None) -> dict[tuple[st
             if not symbol or not report_date:
                 continue
             ext = info.get("ext", {}).get("financial_report", {})
-            fiscal_year, fiscal_quarter, period_type = _raw_fiscal_period(
+            fiscal_year, fiscal_quarter, period_type, _source = _raw_fiscal_period(
                 ext, report_date, market, symbol=symbol, closings=closings
             )
             if fiscal_year is None or fiscal_quarter is None:
@@ -771,8 +792,12 @@ def build_fiscal_period_index(pages: list[dict], closings=None) -> dict[tuple[st
 
 def fiscal_period_for_event(symbol: str, market: str, report_date: str, ext: dict,
                             canonical_periods: dict[tuple[str, str], list[dict]],
-                            closings=None) -> tuple[int | None, int | None, bool]:
-    """Return ``(FY, quarter, skip)`` using Longbridge event-sequence semantics.
+                            closings=None
+                            ) -> tuple[int | None, int | None, bool, str | None]:
+    """Return ``(FY, quarter, skip, source)`` using Longbridge event-sequence semantics.
+
+    ``source`` names the rule that produced ``FY`` (Issue #168) so the row can
+    record it; it is ``None`` when no year could be derived.
 
     A ``saf``/``af`` event is the *disclosure* of a quarter: its own ``period``
     and ``fiscal_year`` fields belong to the disclosure sequence and are ignored
@@ -788,14 +813,18 @@ def fiscal_period_for_event(symbol: str, market: str, report_date: str, ext: dic
     event and keeps the identity, subject to the same ordering guard as any
     other label.
     """
-    fiscal_year, fiscal_quarter, period_type = _raw_fiscal_period(
+    fiscal_year, fiscal_quarter, period_type, source = _raw_fiscal_period(
         ext, report_date, market, symbol=symbol, closings=closings
     )
 
     if period_type in _DISCLOSURE_QUARTERS:
         quarter = _DISCLOSURE_QUARTERS[period_type]
-        fiscal_year = _fiscal_year_for(market, quarter, report_date,
-                                       symbol=symbol, closings=closings)
+        # A disclosure states the *sequence*, not the period, so the year is always
+        # derived here — never the provider's own field.
+        fiscal_year, source = _fiscal_year_for(
+            market, quarter, report_date, symbol=symbol, closings=closings,
+            with_source=True,
+        )
         rows = canonical_periods.get((symbol, market), [])
         for row in rows:
             if row["fiscal_year"] != fiscal_year or row["fiscal_quarter"] != quarter:
@@ -806,14 +835,14 @@ def fiscal_period_for_event(symbol: str, market: str, report_date: str, ext: dic
                 period_type, symbol, market, report_date, fiscal_year, quarter,
                 row["report_date"],
             )
-            return None, None, True
+            return None, None, True, None
         if fiscal_year is None:
             logger.warning(
                 "Longbridge %s event has no derivable fiscal year: %s.%s %s; "
                 "keeping date without fiscal identity",
                 period_type, symbol, market, report_date,
             )
-            return None, None, False
+            return None, None, False, None
         if not fiscal.fiscal_label_consistent(
             symbol, market, fiscal_year, quarter, report_date, rows
         ):
@@ -821,15 +850,15 @@ def fiscal_period_for_event(symbol: str, market: str, report_date: str, ext: dic
                 "rejecting inconsistent Longbridge %s fiscal label %s.%s %s FY%s Q%s",
                 period_type, symbol, market, report_date, fiscal_year, quarter,
             )
-            return None, None, False
-        return fiscal_year, quarter, False
+            return None, None, False, None
+        return fiscal_year, quarter, False, source
 
     if period_type and period_type not in _VALID_PERIOD_TYPES:
         logger.warning(
             "ignoring unsupported Longbridge period_type=%s for %s.%s %s",
             period_type, symbol, market, report_date,
         )
-        return None, None, False
+        return None, None, False, None
 
     rows = canonical_periods.get((symbol, market), [])
     if fiscal_year is not None and fiscal_quarter is not None and not fiscal.fiscal_label_consistent(
@@ -839,8 +868,8 @@ def fiscal_period_for_event(symbol: str, market: str, report_date: str, ext: dic
             "rejecting inconsistent Longbridge fiscal label %s.%s %s FY%s Q%s",
             symbol, market, report_date, fiscal_year, fiscal_quarter,
         )
-        return None, None, False
-    return fiscal_year, fiscal_quarter, False
+        return None, None, False, None
+    return fiscal_year, fiscal_quarter, False, source
 
 
 def dedupe_batch(rows: list[tuple]) -> list[tuple]:
@@ -1009,7 +1038,7 @@ def flush_batch(cur, rows: list[tuple]) -> FlushStats:
     # revision (RFC 5545 ``SEQUENCE``) or a new collection time for a row whose
     # numbers are the same.
     insert_sql = f"""INSERT INTO earnings (symbol, market, company_name, report_date, report_type,
-           fiscal_year, fiscal_quarter,
+           fiscal_year, fiscal_quarter, fiscal_identity_source,
            eps_estimate, eps_actual, revenue_estimate, revenue_actual, before_after,
            estimate_currency, actual_currency, estimate_basis, actual_basis,
            estimate_as_of, actual_as_of)
@@ -1319,7 +1348,8 @@ def sync_earnings(run_id: int, stats: SyncStats | None = None, *,
                 currency = normalize_currency(info.get("currency"))
 
                 ext = info.get("ext", {}).get("financial_report", {})
-                fiscal_year, fiscal_quarter, skip_event = fiscal_period_for_event(
+                (fiscal_year, fiscal_quarter, skip_event,
+                 identity_source) = fiscal_period_for_event(
                     symbol, mkt, report_date, ext, canonical_periods, closings
                 )
                 if skip_event:
@@ -1349,6 +1379,12 @@ def sync_earnings(run_id: int, stats: SyncStats | None = None, *,
                 batch.append((
                     symbol, mkt, company_name, report_date, report_type,
                     fiscal_year, fiscal_quarter,
+                    # Issue #168: the rule that produced the identity above, so the
+                    # row can say whether the provider stated it or we derived it.
+                    fiscal.identity_source_for(
+                        identity_source,
+                        has_identity=(fiscal_year is not None and fiscal_quarter is not None),
+                    ),
                     kv.get("eps_estimate"), kv.get("eps_actual"),
                     kv.get("revenue_estimate"), kv.get("revenue_actual"),
                     date_type,

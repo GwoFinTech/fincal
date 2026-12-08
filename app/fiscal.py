@@ -102,6 +102,98 @@ PERIOD_TYPE_REPORT_TYPES = {"qf": REPORT_TYPE_QUARTERLY, "3q": REPORT_TYPE_QUART
 DISCLOSURE_REPORT_TYPES = frozenset({REPORT_TYPE_HALF_YEAR, REPORT_TYPE_ANNUAL})
 
 
+#: Issue #168: where a row's fiscal identity came from.  Four writers used to
+#: infer ``(fiscal_year, fiscal_quarter)`` by four different rules and the upserts
+#: resolved conflicts with ``CASE WHEN earnings.fiscal_year IS NULL THEN EXCLUDED…
+#: ELSE earnings.fiscal_year END`` — first writer wins, the rest can only fill a
+#: blank.  That made the identity unauditable: nothing on the row said whether it
+#: was the provider's own declaration or a calendar-month guess that happens to be
+#: right only for a December year-end.
+#:
+#: Declaring the source does not change any value; it records which rule produced
+#: it, so a reader can tell a provider statement from a heuristic and a later run
+#: can upgrade a weak identity without guessing what it is replacing.
+IDENTITY_PROVIDER = "provider"
+IDENTITY_FROM_CLOSINGS = "derived_from_closings"
+IDENTITY_CALENDAR = "calendar_heuristic"
+IDENTITY_UNDECLARED = "undeclared"
+
+#: Every value the column may hold.  ``NULL`` is also legal and means 「written
+#: before this column existed」 — those rows carry an identity we cannot attribute,
+#: which is not the same as a row that never had one.
+IDENTITY_SOURCES = (
+    IDENTITY_PROVIDER,
+    IDENTITY_FROM_CLOSINGS,
+    IDENTITY_CALENDAR,
+    IDENTITY_UNDECLARED,
+)
+
+#: How much each source outranks another, highest first.  A re-delivered row may
+#: upgrade an identity's provenance but never downgrade it: a provider declaration
+#: is evidence, and a later calendar guess must not relabel it as a guess.
+IDENTITY_RANK = {
+    IDENTITY_PROVIDER: 3,
+    IDENTITY_FROM_CLOSINGS: 2,
+    IDENTITY_CALENDAR: 1,
+    IDENTITY_UNDECLARED: 0,
+}
+
+
+def identity_source_for(source: str | None, *, has_identity: bool) -> str:
+    """The ``fiscal_identity_source`` value for a write.
+
+    ``source`` is whichever rule produced the identity and ``has_identity`` says
+    whether the write carries ``(fiscal_year, fiscal_quarter)`` at all.
+
+    A write without an identity is always ``undeclared`` - that is the whole point
+    of the value, and it is what the 77 identity-less rows are labelled with.
+
+    A write *with* an identity must name its rule.  An unrecognised or missing
+    source raises instead of defaulting to ``provider``: silently recording a
+    guess as a provider declaration is the failure this column was added to make
+    visible, and a default would re-create it in the one place meant to stop it.
+    """
+    if not has_identity:
+        return IDENTITY_UNDECLARED
+    if source not in IDENTITY_RANK or source == IDENTITY_UNDECLARED:
+        raise ValueError(
+            "a write carrying a fiscal identity must declare where it came from; "
+            f"got {source!r}, expected one of "
+            + ", ".join(repr(name) for name in IDENTITY_SOURCES
+                        if name != IDENTITY_UNDECLARED)
+        )
+    return source
+
+
+def identity_rank_sql(column: str) -> str:
+    """SQL yielding the rank of ``column``'s value, or ``-1`` when NULL/unknown."""
+    pairs = ", ".join(f"('{name}', {rank})" for name, rank in IDENTITY_RANK.items())
+    return (f"COALESCE((SELECT t.rank FROM (VALUES {pairs}) AS t(name, rank) "
+            f"WHERE t.name = {column}), -1)")
+
+
+def identity_upgrade_expression(column: str = "fiscal_identity_source") -> str:
+    """SQL for "accept the incoming source only if it outranks the stored one".
+
+    A label is evidence, so it is never downgraded: a provider declaration must
+    not be relabelled as a calendar guess by a later run.  Three cases are not a
+    straight rank comparison:
+
+    * stored ``NULL`` - the row predates this column, so any declaration claims it;
+    * incoming ``NULL`` - the writer had nothing to say, so the stored value stays;
+    * stored ``undeclared`` - the row was written without an identity because none
+      could be derived, so any real incoming identity upgrades it.  This is the
+      path the 77 identity-less rows take when a provider finally states a period.
+    """
+    stored = identity_rank_sql(f"earnings.{column}")
+    incoming = identity_rank_sql(f"EXCLUDED.{column}")
+    return (
+        f"CASE WHEN earnings.{column} IS NULL THEN EXCLUDED.{column} "
+        f"WHEN EXCLUDED.{column} IS NULL THEN earnings.{column} "
+        f"WHEN earnings.{column} = '{IDENTITY_UNDECLARED}' THEN EXCLUDED.{column} "
+        f"WHEN {incoming} > {stored} THEN EXCLUDED.{column} "
+        f"ELSE earnings.{column} END"
+    )
 def report_type_for_period_type(period_type) -> str:
     """Map a Longbridge ``period_type`` to the persisted ``report_type``."""
     return PERIOD_TYPE_REPORT_TYPES.get(str(period_type or "").strip().lower(),

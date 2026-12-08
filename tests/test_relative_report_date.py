@@ -111,7 +111,11 @@ class SyncTests(TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0][0], "WT")
         self.assertEqual(rows[0][3], "2026-10-30")
-        self.assertEqual(rows[0][7], 0.12, "the payload's estimate must survive the date fix")
+        # Issue #168: index 7 is now ``fiscal_identity_source``, so a hard-coded
+        # offset would silently assert the wrong field.  Resolve it by name.
+        eps_at = sync_earnings._BATCH_VALUE_COLUMNS.index("eps_estimate")
+        self.assertEqual(rows[0][eps_at], 0.12,
+                         "the payload's estimate must survive the date fix")
 
     def test_an_event_with_no_date_is_still_counted_not_dropped_silently(self):
         undated = dict(TODAY_EVENT)

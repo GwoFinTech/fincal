@@ -87,7 +87,8 @@ def _row(**overrides) -> tuple:
     """One Longbridge batch tuple in ``sync_earnings.flush_batch``'s layout."""
     values = dict(symbol="KTOS", market="US", company_name="Kratos",
                   report_date="2026-08-04", report_type="Q", fiscal_year=2026,
-                  fiscal_quarter=2, eps_estimate=1.05, eps_actual=None,
+                  fiscal_quarter=2,
+                  fiscal_identity_source="provider", eps_estimate=1.05, eps_actual=None,
                   revenue_estimate=11.3, revenue_actual=None, before_after="after",
                   estimate_currency="USD", actual_currency=None,
                   estimate_basis="unknown", actual_basis="unknown")

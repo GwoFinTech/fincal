@@ -105,7 +105,10 @@ class CalendarSyncResolvesTheCurrentPayloadTests(TestCase):
                          "a payload without counter_id must not be skipped")
         self.assertEqual([(row[0], row[1]) for row in captured["rows"]],
                          [("AAPL", "US"), ("MSFT", "US")])
-        self.assertEqual(captured["rows"][0][7], 1.05)
+        # Issue #169: index 7 is now ``fiscal_identity_source``; resolve by name so a
+        # future column cannot silently move the assertion onto its neighbour.
+        eps_at = sync_earnings._BATCH_VALUE_COLUMNS.index("eps_estimate")
+        self.assertEqual(captured["rows"][0][eps_at], 1.05)
 
     def test_the_old_counter_id_calendar_still_writes_every_event(self):
         legacy = {"counter_id": "ST/US/KTOS", "counter_name": "Kratos",

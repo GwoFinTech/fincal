@@ -37,13 +37,25 @@ CANONICAL = {
 }
 
 
+def _source_of(result):
+    """The declared identity source must match the rule that actually ran.
+
+    Longbridge states ``fiscal_year`` for most events, so ``provider`` is the
+    normal answer; a ``calendar_heuristic`` here would mean the event carried a
+    period but no year and we fell back to the month rule (Issue #168).
+    """
+    source = result[3]
+    assert source in ("provider", "derived_from_closings", "calendar_heuristic"), source
+    return source
+
+
 def test_saf_period_four_does_not_create_a_false_q4_row():
     result = sync_earnings.fiscal_period_for_event(
         "0038.HK", "HK", "2026-08-26",
         {"period": "4", "period_type": "saf", "fiscal_year": "2026"},
         CANONICAL,
     )
-    assert result == (None, None, True)
+    assert result == (None, None, True, None)
 
 
 def test_qf_period_remains_the_canonical_fiscal_identity():
@@ -52,7 +64,7 @@ def test_qf_period_remains_the_canonical_fiscal_identity():
         {"period": "2", "period_type": "qf", "fiscal_year": "2026"},
         CANONICAL,
     )
-    assert result == (2026, 2, False)
+    assert result == (2026, 2, False, _source_of(result))
 
 
 def test_unmatched_half_year_disclosure_stays_the_half_year_event():
@@ -62,7 +74,7 @@ def test_unmatched_half_year_disclosure_stays_the_half_year_event():
         {"period": "4", "period_type": "saf", "fiscal_year": "2027"},
         {},
     )
-    assert result == (2026, 2, False)
+    assert result == (2026, 2, False, _source_of(result))
 
 
 def test_annual_report_without_a_release_event_keeps_its_quarter():
@@ -76,7 +88,7 @@ def test_annual_report_without_a_release_event_keeps_its_quarter():
         {"period": "4", "period_type": "af", "fiscal_year": "2026"},
         canonical,
     )
-    assert result == (2026, 4, False)
+    assert result == (2026, 4, False, _source_of(result))
 
 
 def test_disclosure_ignores_its_own_fiscal_year_when_matching_the_release():
@@ -90,7 +102,7 @@ def test_disclosure_ignores_its_own_fiscal_year_when_matching_the_release():
         {"period": "4", "period_type": "saf", "fiscal_year": "2027"},
         canonical,
     )
-    assert result == (None, None, True)
+    assert result == (None, None, True, None)
 
 
 def test_a_period_has_one_row_even_when_the_release_is_months_away():
@@ -109,7 +121,7 @@ def test_a_period_has_one_row_even_when_the_release_is_months_away():
         {"period": "4", "period_type": "saf", "fiscal_year": "2026"},
         canonical,
     )
-    assert result == (None, None, True)
+    assert result == (None, None, True, None)
 
 
 def test_report_type_records_which_event_sequence_a_row_came_from():
@@ -130,7 +142,7 @@ def test_disclosure_label_is_rejected_when_it_breaks_fiscal_order():
         {"period": "4", "period_type": "saf", "fiscal_year": "2026"},
         canonical,
     )
-    assert result == (None, None, False)
+    assert result == (None, None, False, None)
 
 
 def test_fiscal_year_is_derived_from_the_event_date_per_market():

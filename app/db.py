@@ -521,12 +521,38 @@ def init_db():
         # ``static`` supplies the Latin one, and one must not overwrite the other.
         for column, definition in (
             ("company_name_en", "TEXT"),
+            # Issue #168: which rule produced (fiscal_year, fiscal_quarter).  Nullable
+            # on purpose — NULL means 「written before this column existed」, which is
+            # an identity of unknown origin, not a row that never had one.
+            ("fiscal_identity_source", "TEXT"),
             ("date_source", "TEXT NOT NULL DEFAULT 'unknown'"), ("date_status", "TEXT NOT NULL DEFAULT 'scheduled'"),
             ("estimate_source", "TEXT"), ("estimate_as_of", "TIMESTAMPTZ"), ("estimate_currency", "TEXT"),
             ("estimate_basis", "TEXT"), ("actual_source", "TEXT"), ("actual_as_of", "TIMESTAMPTZ"),
             ("actual_currency", "TEXT"), ("actual_basis", "TEXT"),
         ):
             cur.execute(f"ALTER TABLE earnings ADD COLUMN IF NOT EXISTS {column} {definition}")
+        # Issue #168: the enum lives in ``fiscal.IDENTITY_SOURCES``; the constraint
+        # keeps a typo in a writer from landing a fifth value the read path would
+        # have to guess about.  Dropped and re-added so a release that widens the
+        # enum does not need a second migration.
+        from . import fiscal as _fiscal
+
+        _allowed = ", ".join(f"'{name}'" for name in _fiscal.IDENTITY_SOURCES)
+        cur.execute("ALTER TABLE earnings DROP CONSTRAINT IF EXISTS chk_fiscal_identity_source")
+        cur.execute(
+            "ALTER TABLE earnings ADD CONSTRAINT chk_fiscal_identity_source "
+            f"CHECK (fiscal_identity_source IS NULL OR fiscal_identity_source IN ({_allowed}))"
+        )
+        # The 77 rows that carry no identity at all were written that way on purpose
+        # (``keeping date without fiscal identity`` in ``sync_earnings``); label them
+        # so 「never had one」 stops looking like 「we lost track of where it came
+        # from」.  Idempotent, and only ever touches rows with no identity.
+        cur.execute(
+            "UPDATE earnings SET fiscal_identity_source = %s "
+            "WHERE fiscal_year IS NULL AND fiscal_quarter IS NULL "
+            "AND fiscal_identity_source IS NULL",
+            (_fiscal.IDENTITY_UNDECLARED,),
+        )
         cur.execute("""
             CREATE TABLE IF NOT EXISTS earnings_estimate_snapshots (
                 id BIGSERIAL PRIMARY KEY, earning_id INTEGER NOT NULL REFERENCES earnings(id) ON DELETE CASCADE,
