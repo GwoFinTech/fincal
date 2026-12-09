@@ -93,6 +93,15 @@
 
     /* ── shadcn/ui-compatible primitives (single-file deployment) ── */
     .ui-btn { border: 1px solid transparent; border-radius: 6px; min-height: 36px; font-size: 13px; font-weight: 500; padding: 0 14px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; cursor: pointer; transition: background .15s, border-color .15s, color .15s; }
+    /* This block comes after tailwind.css, so a utility of equal specificity loses
+       to every .ui-* rule above; these three combinations are the modifiers the
+       markup actually uses (Issue #171). Reordering the sheets would also change
+       the colour of ~140 inherited `text-zinc-500` nodes and drop .section-title's
+       padding, so the combinations are stated here with Tailwind's own values.
+       Placed before the :hover rules on purpose: hovering still brightens them. */
+    .ui-btn.justify-between { justify-content: space-between; }
+    .ui-btn.text-amber-400 { color: #fbbf24; }
+    .ui-btn.text-red-400 { color: #f87171; }
     .ui-btn:focus-visible, .ui-input:focus-visible, .ui-select:focus-visible, .ui-checkbox:focus-visible { outline: 2px solid var(--primary-light); outline-offset: 2px; }
     .ui-btn-primary { background: var(--primary); color: #fff; }
     .ui-btn-primary:hover { background: #6d28d9; }
