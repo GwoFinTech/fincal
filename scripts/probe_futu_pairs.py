@@ -1,0 +1,185 @@
+#!/usr/bin/env python
+"""Issue #170: screen which symbols the provider actually publishes a pair for.
+
+One cheap ``financials/estimate`` call per symbol (0.46s measured) against 13.5s for
+a full sync, so probing first and syncing only the hits is what makes widening
+coverage affordable — a full-universe sync is 36.7 hours, screening is 1.25.
+
+This script **writes only** ``futu_pair_coverage``. It never touches ``earnings``,
+``earnings_provider_metrics`` or any read path, so running it can only ever inform
+a later sync, never change what the calendar shows.
+
+Resumable by construction: it picks the least-recently-checked symbols, so a run
+that stops at its ``--limit`` continues where it left off on the next invocation.
+"""
+from __future__ import annotations
+
+import argparse
+import logging
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from app import config, futu_webapi  # noqa: E402
+from app.db import db_cursor  # noqa: E402
+from app.symbol import to_futu_code  # noqa: E402
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger(__name__)
+
+OUTCOME_HAS_PAIR = "has_pair"
+OUTCOME_NO_PAIR = "no_pair"
+OUTCOME_ERROR = "error"
+
+#: How long a ``no_pair`` verdict stays trusted.  A provider can start publishing
+#: consensus for a symbol it used to skip, so a permanent verdict would freeze
+#: coverage at whatever the first pass happened to see.
+RECHECK_DAYS = 30
+
+#: The candidate pool: symbols Longbridge has data for that Futu has never paired.
+#: ``earnings`` stores symbol and market in separate columns and HK symbols already
+#: carry their ``.HK`` suffix while US ones are bare — the probe must not append a
+#: second suffix (that produced ``HK.6888.HK`` and 「invalid symbol」 for every HK
+#: row, which read exactly like 「Futu has no HK data」).
+_CANDIDATES_SQL = """
+    SELECT e.symbol, e.market
+    FROM earnings e
+    WHERE (e.estimate_source = 'longbridge' OR e.actual_source = 'longbridge')
+      AND NOT EXISTS (
+        SELECT 1 FROM earnings_provider_metrics pm
+        WHERE pm.symbol = e.symbol AND pm.market = e.market)
+      AND NOT EXISTS (
+        SELECT 1 FROM futu_pair_coverage c
+        WHERE c.symbol = e.symbol AND c.market = e.market
+          AND c.checked_at > NOW() - (%s || ' days')::interval)
+    GROUP BY e.symbol, e.market
+    ORDER BY count(*) DESC, e.symbol
+    LIMIT %s
+"""
+
+_UPSERT_SQL = """
+    INSERT INTO futu_pair_coverage
+        (symbol, market, outcome, currency, history_periods, pair_periods,
+         period_type, last_error, checked_at)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
+    ON CONFLICT (symbol, market) DO UPDATE SET
+        outcome = EXCLUDED.outcome,
+        currency = EXCLUDED.currency,
+        history_periods = EXCLUDED.history_periods,
+        pair_periods = EXCLUDED.pair_periods,
+        period_type = EXCLUDED.period_type,
+        last_error = EXCLUDED.last_error,
+        checked_at = NOW()
+"""
+
+
+def futu_code_for(symbol: str, market: str) -> str:
+    """Join the internal form only when the suffix is missing.
+
+    HK rows already read ``0810.HK``; US rows are bare ``CLMT``.  Appending
+    unconditionally made ``HK.6888.HK`` and every HK probe came back
+    「invalid symbol」 — a probe bug that looked exactly like zero coverage.
+    """
+    internal = symbol if "." in symbol else f"{symbol}.{market}"
+    return to_futu_code(internal)
+
+
+def screen_one(client, symbol: str, market: str) -> tuple[str, dict]:
+    """One symbol's verdict: ``(outcome, fields)``.
+
+    A pair needs **both** sides and a real currency: half a pair compares nothing,
+    and ``unknown`` is not a currency (Issue #148), so neither may count as a hit.
+    """
+    code = futu_code_for(symbol, market)
+    try:
+        ret, data = client.get_financials_estimate(
+            code, estimate_type="EPS_GAAP", hist_count=20)
+    except Exception as exc:  # noqa: BLE001 - screening must record every failure
+        return OUTCOME_ERROR, {"last_error": f"{type(exc).__name__}: {exc}"[:300]}
+
+    if ret != 0 or not isinstance(data, dict):
+        return OUTCOME_ERROR, {"last_error": str(data)[:300]}
+
+    history = data.get("history") or []
+    currency = data.get("currency")
+    pairs = [p for p in history
+             if p.get("consensus") is not None and p.get("actual") is not None]
+    fields = {
+        "currency": currency,
+        "history_periods": len(history),
+        "pair_periods": len(pairs),
+        "period_type": data.get("period_type"),
+        "last_error": None,
+    }
+    if not pairs:
+        return OUTCOME_NO_PAIR, fields
+    if not currency or str(currency).strip().lower() in ("unknown", ""):
+        # A pair quoted in an unknown currency cannot be compared, so it is not a
+        # usable hit even though the provider returned numbers (Issue #148).
+        fields["last_error"] = "pair returned without a usable currency"
+        return OUTCOME_NO_PAIR, fields
+    return OUTCOME_HAS_PAIR, fields
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--limit", type=int, default=200,
+                        help="how many symbols to screen this run (default 200)")
+    parser.add_argument("--recheck-days", type=int, default=RECHECK_DAYS,
+                        help=f"trust a verdict this long (default {RECHECK_DAYS})")
+    parser.add_argument("--pause", type=float, default=1.2,
+                        help="seconds between calls; the provider quota is shared "
+                             "with the real sync, so screening must not hog it")
+    parser.add_argument("--dry-run", action="store_true",
+                        help="probe and report, write nothing")
+    args = parser.parse_args()
+
+    client = futu_webapi.create_client()
+    if client is None:
+        logger.error("no Futu client (credentials missing); nothing screened")
+        return 2
+
+    with db_cursor() as cur:
+        cur.execute(_CANDIDATES_SQL, (str(args.recheck_days), args.limit))
+        # ``db_cursor`` yields dict rows, so index access raises KeyError: 0.
+        candidates = [(row["symbol"], row["market"]) for row in cur.fetchall()]
+    if not candidates:
+        logger.info("nothing left to screen (every candidate has a fresh verdict)")
+        return 0
+
+    logger.info("screening %d symbol(s), pause %.1fs, dry_run=%s",
+                len(candidates), args.pause, args.dry_run)
+
+    counts = {OUTCOME_HAS_PAIR: 0, OUTCOME_NO_PAIR: 0, OUTCOME_ERROR: 0}
+    started = time.monotonic()
+    for i, (symbol, market) in enumerate(candidates, start=1):
+        outcome, fields = screen_one(client, symbol, market)
+        counts[outcome] += 1
+        if not args.dry_run:
+            with db_cursor() as cur:
+                cur.execute(_UPSERT_SQL, (
+                    symbol, market, outcome, fields.get("currency"),
+                    fields.get("history_periods"), fields.get("pair_periods"),
+                    fields.get("period_type"), fields.get("last_error"),
+                ))
+        logger.info("[%d/%d] %-14s %-9s pairs=%s cur=%s %s",
+                    i, len(candidates), futu_code_for(symbol, market), outcome,
+                    fields.get("pair_periods", "-"), fields.get("currency", "-"),
+                    (fields.get("last_error") or "")[:70])
+        time.sleep(args.pause)
+
+    elapsed = time.monotonic() - started
+    logger.info("screened %d in %.0fs (%.2fs/symbol): %s",
+                len(candidates), elapsed, elapsed / max(len(candidates), 1), counts)
+    if not args.dry_run:
+        with db_cursor() as cur:
+            cur.execute("SELECT outcome, count(*) AS n FROM futu_pair_coverage GROUP BY 1")
+            logger.info("coverage table now: %s",
+                        {row["outcome"]: row["n"] for row in cur.fetchall()})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
