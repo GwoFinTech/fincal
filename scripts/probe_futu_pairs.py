@@ -25,6 +25,12 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from app import config, futu_webapi  # noqa: E402
 from app.db import db_cursor  # noqa: E402
 from app.symbol import to_futu_code  # noqa: E402
+from scripts.sync_futu import (  # noqa: E402
+    FutuRateLimiter,
+    FutuStageStats,
+    OUTCOME_OK,
+    futu_call,
+)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
@@ -101,21 +107,44 @@ def futu_code_for(symbol: str, market: str) -> str:
     return to_futu_code(internal)
 
 
-def screen_one(client, symbol: str, market: str) -> tuple[str, dict]:
+def screen_one(client, symbol: str, market: str, *, limiter=None, stats=None,
+               timeout_seconds: int = 60) -> tuple[str, dict]:
     """One symbol's verdict: ``(outcome, fields)``.
 
     A pair needs **both** sides and a real currency: half a pair compares nothing,
     and ``unknown`` is not a currency (Issue #148), so neither may count as a hit.
+
+    Calls go through :func:`futu_call` rather than the client directly.  The
+    provider quota is per credential, not per process, so a screening run that
+    paces itself with a bare ``sleep`` steals quota that ``sync_futu``'s limiter
+    cannot see — that is what produced 80 rate-limited ``error`` rows out of 487.
+    Going through the shared limiter also means one rejection waits out a window
+    and retries instead of being recorded as a verdict.
     """
     code = futu_code_for(symbol, market)
-    try:
-        ret, data = client.get_financials_estimate(
+    if limiter is None:
+        limiter = FutuRateLimiter()
+    if stats is None:
+        stats = FutuStageStats()
+
+    def _call():
+        return client.get_financials_estimate(
             code, estimate_type="EPS_GAAP", hist_count=20)
+
+    try:
+        outcome, data = futu_call(
+            code, "estimate", _call, limiter, stats,
+            timeout_seconds=timeout_seconds)
     except Exception as exc:  # noqa: BLE001 - screening must record every failure
         return OUTCOME_ERROR, {"last_error": f"{type(exc).__name__}: {exc}"[:300]}
 
-    if ret != 0 or not isinstance(data, dict):
+    if outcome != OUTCOME_OK:
+        # ``rate_limited`` is the honest label for a quota rejection that survived
+        # the retries; it is still an ``error`` row because we never got an answer.
         return OUTCOME_ERROR, {"last_error": str(data)[:300]}
+
+    if not isinstance(data, dict):
+        return OUTCOME_ERROR, {"last_error": f"unexpected payload: {type(data).__name__}"}
 
     history = data.get("history") or []
     currency = data.get("currency")
@@ -138,15 +167,57 @@ def screen_one(client, symbol: str, market: str) -> tuple[str, dict]:
     return OUTCOME_HAS_PAIR, fields
 
 
+def screen_candidates(candidates, client, *, limiter=None, stats=None,
+                      pause: float = 0.0, dry_run: bool = False,
+                      on_result=None) -> dict[str, int]:
+    """Screen a candidate list, stopping early if the breaker trips.
+
+    Split out of :func:`main` so the circuit breaker can be tested by behaviour
+    rather than by grepping the source for a ``break``: a source-text guard stayed
+    green when the breaker was replaced with ``if False``.
+
+    ``on_result`` receives ``(symbol, market, outcome, fields)`` per symbol and is
+    where :func:`main` does the upsert, so the loop itself never touches the
+    database and a dry run cannot write.
+    """
+    counts = {OUTCOME_HAS_PAIR: 0, OUTCOME_NO_PAIR: 0, OUTCOME_ERROR: 0}
+    if limiter is None:
+        limiter = FutuRateLimiter()
+    if stats is None:
+        stats = FutuStageStats()
+
+    for i, (symbol, market) in enumerate(candidates, start=1):
+        outcome, fields = screen_one(client, symbol, market,
+                                     limiter=limiter, stats=stats)
+        counts[outcome] += 1
+        if on_result is not None:
+            on_result(symbol, market, outcome, fields)
+        if stats.rate_limited:
+            # The shared limiter already waited out a window per retry and the
+            # circuit breaker still tripped: continuing would burn quota that the
+            # real sync needs, so stop and let the next run resume.
+            logger.error(
+                "stopping early at %d/%d: the provider kept refusing requests "
+                "(%d consecutive); %d symbols are left for the next run",
+                i, len(candidates), stats.consecutive_rate_limited,
+                len(candidates) - i)
+            break
+        if pause:
+            time.sleep(pause)
+    return counts
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--limit", type=int, default=200,
                         help="how many symbols to screen this run (default 200)")
     parser.add_argument("--recheck-days", type=int, default=RECHECK_DAYS,
                         help=f"trust a verdict this long (default {RECHECK_DAYS})")
-    parser.add_argument("--pause", type=float, default=1.2,
-                        help="seconds between calls; the provider quota is shared "
-                             "with the real sync, so screening must not hog it")
+    parser.add_argument("--pause", type=float, default=0.3,
+                        help="extra floor between symbols, on top of the shared "
+                             "sliding-window limiter; the provider quota is per "
+                             "credential, so this only needs to keep screening "
+                             "from starving the real sync")
     parser.add_argument("--dry-run", action="store_true",
                         help="probe and report, write nothing")
     args = parser.parse_args()
@@ -167,11 +238,13 @@ def main() -> int:
     logger.info("screening %d symbol(s), pause %.1fs, dry_run=%s",
                 len(candidates), args.pause, args.dry_run)
 
-    counts = {OUTCOME_HAS_PAIR: 0, OUTCOME_NO_PAIR: 0, OUTCOME_ERROR: 0}
+    limiter = FutuRateLimiter()
+    stats = FutuStageStats()
     started = time.monotonic()
-    for i, (symbol, market) in enumerate(candidates, start=1):
-        outcome, fields = screen_one(client, symbol, market)
-        counts[outcome] += 1
+    seen = {"n": 0}
+
+    def _record(symbol, market, outcome, fields):
+        seen["n"] += 1
         if not args.dry_run:
             with db_cursor() as cur:
                 cur.execute(_UPSERT_SQL, (
@@ -180,14 +253,20 @@ def main() -> int:
                     fields.get("period_type"), fields.get("last_error"),
                 ))
         logger.info("[%d/%d] %-14s %-9s pairs=%s cur=%s %s",
-                    i, len(candidates), futu_code_for(symbol, market), outcome,
-                    fields.get("pair_periods", "-"), fields.get("currency", "-"),
+                    seen["n"], len(candidates), futu_code_for(symbol, market),
+                    outcome, fields.get("pair_periods", "-"),
+                    fields.get("currency", "-"),
                     (fields.get("last_error") or "")[:70])
-        time.sleep(args.pause)
+
+    counts = screen_candidates(
+        candidates, client, limiter=limiter, stats=stats,
+        pause=args.pause, on_result=_record)
 
     elapsed = time.monotonic() - started
     logger.info("screened %d in %.0fs (%.2fs/symbol): %s",
-                len(candidates), elapsed, elapsed / max(len(candidates), 1), counts)
+                seen["n"], elapsed, elapsed / max(seen["n"], 1), counts)
+    logger.info("limiter: %d retries, %d rate-limited calls, %.0fs spent waiting",
+                stats.retries, stats.rate_limited_calls, limiter.waited_seconds)
     if not args.dry_run:
         with db_cursor() as cur:
             cur.execute("SELECT outcome, count(*) AS n FROM futu_pair_coverage GROUP BY 1")
