@@ -1999,11 +1999,13 @@
         ? e.consensus_currency : e.estimate_currency);
     }
 
-    // One company's quarters do not all share a unit: 0700.HK reports 26Q3 in CNY
-    // while the quarters around it are listed in HKD, so a history table with no
-    // currency header cannot be read without one label per row.  Stated once per
-    // row (under 季报) instead of on all four cells: the same fact, and the table
-    // still fits a 390 px screen.  `预期 → 实际` only when the two sides differ.
+    // One company's quarters do not all share a unit: a single quarter can report
+    // in CNY while the quarters around it are listed in HKD (Issue #172: which
+    // quarter that is moves with the data, so nothing concrete is named here), so
+    // a history table with no currency header cannot be read without one label per
+    // row.  Stated once per row (under 季报) instead of on all four cells: the
+    // same fact, and the table still fits a 390 px screen.  `预期 → 实际` only when
+    // the two sides differ.
     function rowCurrencyLabel(e) {
       const estimated = new Set();
       const actual = new Set();
