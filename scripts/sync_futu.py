@@ -501,6 +501,38 @@ def create_futu_context():
     return client
 
 
+#: Issue #170: the screening verdict that makes a symbol worth a full sync.
+#: ``has_pair`` only — ``no_pair`` means the provider publishes nothing comparable
+#: and ``error`` means we never got an answer, so spending 13.5s on either would
+#: just re-learn what the screen already said.
+_PAIR_SCREENED_SQL = """
+    SELECT symbol, market FROM futu_pair_coverage WHERE outcome = 'has_pair'
+"""
+
+
+def screened_pair_symbols() -> list[str]:
+    """Symbols the screening table says publish a usable pair (Issue #170).
+
+    Returned in fincal's internal form (``AAPL.US`` / ``0700.HK``) so they can be
+    appended to the watchlist list the stages already consume.  An empty list
+    means screening has not run yet, which the caller must treat as 「change
+    nothing」 rather than 「sync nothing」.
+    """
+    from app.db import db_cursor
+
+    with db_cursor() as cur:
+        cur.execute(_PAIR_SCREENED_SQL)
+        rows = cur.fetchall()
+    out: list[str] = []
+    for row in rows:
+        symbol = row["symbol"] if isinstance(row, dict) else row[0]
+        market = row["market"] if isinstance(row, dict) else row[1]
+        # ``earnings`` stores HK symbols with their suffix (``0810.HK``) and US
+        # ones bare (``CLMT``); the stages want one joined form.
+        out.append(symbol if "." in symbol else f"{symbol}.{market}")
+    return out
+
+
 def canonical_earnings_symbol(symbol: str) -> tuple[str, str]:
     """Convert a watchlist symbol to the earnings table's canonical key.
 
@@ -1239,8 +1271,13 @@ def sync_actuals(ctx, run_id: int, symbols: list[str],
     return stats
 
 
-def run_sync(ctx) -> int | None:
+def run_sync(ctx, *, include_screened: bool = False) -> int | None:
     """Run the dates + actuals stages under one audited, always-terminal run.
+
+    ``include_screened`` (Issue #170) widens the universe to every symbol the
+    screening table proved publishes a usable pair.  It defaults to **off** so a
+    deploy cannot silently change what the calendar syncs: with the flag unset
+    this stage covers exactly the watchlist it always did.
 
     Returns the run id, or ``None`` when the fixed idempotency key was already
     running. Every exit path — success, failure, admin cancel, or an unexpected
@@ -1260,6 +1297,17 @@ def run_sync(ctx) -> int | None:
     )
 
     symbols, skipped = get_source().get_futu_symbols_with_skipped()
+    if include_screened:
+        # Issue #170: widen coverage to the symbols screening proved worthwhile.
+        # Opt-in on purpose — with the flag off this stage behaves exactly as it
+        # did before, so a deploy can never silently drop the watchlist symbols.
+        screened = screened_pair_symbols()
+        known = set(symbols)
+        added = [s for s in screened if s not in known]
+        if added:
+            logger.info("including %d screened symbol(s) beyond the watchlist "
+                        "(%d already covered)", len(added), len(screened) - len(added))
+            symbols = symbols + added
     run_id = start_run("futu", "futu", symbol_count=len(symbols),
                        idempotency_key="futu:earnings:full",
                        timeout_seconds=config.stage_timeout("futu"))
@@ -1319,11 +1367,23 @@ def run_sync(ctx) -> int | None:
 
 
 if __name__ == "__main__":
+    import argparse
+
     from app.db import init_db
     from app.sync_audit import (
         start_run, finish_run, advisory_lock,
         SyncCancelledError, LOCK_FUTU_EARNINGS,
     )
+
+    _parser = argparse.ArgumentParser(description="Futu dates + actuals sync")
+    _parser.add_argument(
+        "--include-screened", action="store_true",
+        help="also sync every symbol futu_pair_coverage proved publishes a usable "
+             "pair (Issue #170); off by default so a deploy cannot change what "
+             "the calendar syncs")
+    _args = _parser.parse_args()
+    include_screened = _args.include_screened
+
     init_db()
 
     with advisory_lock(LOCK_FUTU_EARNINGS) as acquired:
@@ -1341,7 +1401,7 @@ if __name__ == "__main__":
 
         try:
             try:
-                run_sync(ctx)
+                run_sync(ctx, include_screened=include_screened)
             except SyncCancelledError:
                 sys.exit(1)
         finally:

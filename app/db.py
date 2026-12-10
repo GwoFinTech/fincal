@@ -468,10 +468,10 @@ def init_db():
     CREATE INDEX IF NOT EXISTS idx_earnings_provider_metrics_period
     ON earnings_provider_metrics (fiscal_year, fiscal_quarter);
 
-    -- Issue #170: which symbols the provider actually publishes a consensus/actual
-    -- pair for.  Screening costs one cheap ``estimate`` call per symbol (0.46s)
+    -- Which symbols the provider actually publishes a consensus/actual pair for
+    -- (issue 170).  Screening costs one cheap ``estimate`` call per symbol (0.46s)
     -- against 13.5s for a full sync, so probing first and syncing only the hits is
-    -- what makes widening coverage affordable — a full-universe sync is 36.7 hours.
+    -- what makes widening coverage affordable: a full-universe sync is 36.7 hours.
     --
     -- ``outcome`` records all three endings, not just success: a symbol with no
     -- pair and a symbol whose call failed are different facts, and storing only
