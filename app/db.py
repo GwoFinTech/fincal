@@ -468,6 +468,36 @@ def init_db():
     CREATE INDEX IF NOT EXISTS idx_earnings_provider_metrics_period
     ON earnings_provider_metrics (fiscal_year, fiscal_quarter);
 
+    -- Issue #170: which symbols the provider actually publishes a consensus/actual
+    -- pair for.  Screening costs one cheap ``estimate`` call per symbol (0.46s)
+    -- against 13.5s for a full sync, so probing first and syncing only the hits is
+    -- what makes widening coverage affordable — a full-universe sync is 36.7 hours.
+    --
+    -- ``outcome`` records all three endings, not just success: a symbol with no
+    -- pair and a symbol whose call failed are different facts, and storing only
+    -- the successes would make the table read as 「everything has a pair」 while
+    -- the failures blow up again in the real sync.
+    CREATE TABLE IF NOT EXISTS futu_pair_coverage (
+        symbol           TEXT NOT NULL,
+        market           TEXT NOT NULL,
+        outcome          TEXT NOT NULL,
+        currency         TEXT,
+        history_periods  INTEGER,
+        pair_periods     INTEGER,
+        period_type      TEXT,
+        last_error       TEXT,
+        checked_at       TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (symbol, market),
+        CONSTRAINT chk_futu_pair_coverage_outcome
+            CHECK (outcome IN ('has_pair', 'no_pair', 'error'))
+    );
+    -- Screening picks the least-recently-checked rows, so this index is what makes
+    -- 「resume where the last run stopped」 a cheap query rather than a sort.
+    CREATE INDEX IF NOT EXISTS idx_futu_pair_coverage_checked
+    ON futu_pair_coverage (checked_at);
+    CREATE INDEX IF NOT EXISTS idx_futu_pair_coverage_outcome
+    ON futu_pair_coverage (outcome);
+
     DO $$
     BEGIN
         IF to_regclass('public.earnings_provider_pairs') IS NOT NULL THEN
