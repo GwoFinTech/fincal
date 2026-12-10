@@ -33,9 +33,13 @@ OUTCOME_HAS_PAIR = "has_pair"
 OUTCOME_NO_PAIR = "no_pair"
 OUTCOME_ERROR = "error"
 
-#: How long a ``no_pair`` verdict stays trusted.  A provider can start publishing
-#: consensus for a symbol it used to skip, so a permanent verdict would freeze
-#: coverage at whatever the first pass happened to see.
+#: How long a verdict we actually received stays trusted.  A provider can start
+#: publishing consensus for a symbol it used to skip, so a permanent verdict would
+#: freeze coverage at whatever the first pass happened to see.
+#:
+#: This window deliberately does **not** cover ``error`` rows: a rate limit or a
+#: transport failure is not an answer about the symbol, and shelving it for a month
+#: cost 80 of 487 screened symbols their coverage (measured).
 RECHECK_DAYS = 30
 
 #: The candidate pool: symbols Longbridge has data for that Futu has never paired.
@@ -53,6 +57,17 @@ _CANDIDATES_SQL = """
       AND NOT EXISTS (
         SELECT 1 FROM futu_pair_coverage c
         WHERE c.symbol = e.symbol AND c.market = e.market
+          -- Only a verdict we actually received is trusted for the recheck
+          -- window.  An ``error`` is not an answer: a rate limit or a transport
+          -- failure says nothing about the symbol, so it must be retried on the
+          -- next run.  Trusting it for 30 days locked 80 rate-limited symbols
+          -- out until 2027-01-08 and threw away their coverage for nothing.
+          --
+          -- The test must read ``<> 'error'`` and not ``= 'error'``: this sits
+          -- inside a NOT EXISTS that *excludes* matching rows, so the first
+          -- version had the sense backwards and excluded exactly the rows that
+          -- needed retrying.
+          AND c.outcome <> 'error'
           AND c.checked_at > NOW() - (%s || ' days')::interval)
     GROUP BY e.symbol, e.market
     ORDER BY count(*) DESC, e.symbol
