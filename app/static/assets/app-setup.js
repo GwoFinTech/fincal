@@ -139,6 +139,11 @@
     const API_ERROR_LABELS = {
       symbol_market_mismatch: '代码后缀与所选市场不一致（如 600519.SH 不是美股）',
       symbol_invalid: '这不是一个有效的股票代码（只能是字母、数字以及 . 或 -）',
+      // Issue #173: `/api/earnings?symbol=ZZZZ.ZZ` refuses a code FinCal cannot
+      // serve with 422 `invalid_symbol`. Without this entry `apiErrorText()`
+      // fell through to the raw body, so the toast printed the whole error
+      // envelope — English code and JSON braces — on a Chinese page.
+      invalid_symbol: '无法识别该股票代码（可能已退市或格式不支持）',
     };
 
     function apiErrorText(body, status) {
@@ -1243,6 +1248,12 @@
     // Issue #168: same split as the watchlist box — a failed `/api/search` is
     // not 「未找到匹配标的」, and on this page it used to be total silence.
     const historySearchFailed = ref(false);
+    // Issue #173: the table's own read had the same shape. `apiFetch()` answers
+    // `null` for 422/5xx/offline, `loadSymbolHistory()` flattened it to `[]`,
+    // and the template's only empty branch is 「该标的暂无财报历史。」 — so a
+    // rejected read became a factual claim about the company. A null answer is
+    // now its own state; only a 200 with an empty array may say 「暂无」.
+    const historyFailed = ref(false);
     let searchTimer = null;
     let searchController = null;
     let searchSeq = 0;
@@ -1281,6 +1292,8 @@
     async function loadSymbolHistory(symbol) {
       const code = String(symbol || historySymbol.value || '').trim();
       historySymbol.value = code;
+      // A new read supersedes the last failure; the fresh attempt decides.
+      historyFailed.value = false;
       if (!code) { historyRows.value = []; historyPrimary.value = ''; return; }
       historyLoading.value = true;
       try {
@@ -1293,7 +1306,11 @@
         const data = await apiFetch('/api/earnings?' + params.toString());
         // A slower answer for a symbol the reader has already left must not
         // replace the table they are looking at.
-        if (historySymbol.value === code) historyRows.value = Array.isArray(data) ? data : [];
+        if (historySymbol.value !== code) return;
+        historyFailed.value = data === null;
+        // Old rows must not survive under the new title: a failed read would
+        // otherwise leave the previous company's quarters above this one's name.
+        historyRows.value = Array.isArray(data) ? data : [];
         // The counter label is an annotation, so the history never waits for it.
         resolveHistoryPrimary(code);
       } finally {
@@ -1332,7 +1349,7 @@
 
     return {
       historySymbol, historyTitle, historyMarket, historyPrimary, historyPeriods, historyLoading,
-      historyQuery, historyResults, historySearchLoading, historySearchFailed,
+      historyQuery, historyResults, historySearchLoading, historySearchFailed, historyFailed,
       loadSymbolHistory, doHistorySearch, openSymbol,
     };
   }
@@ -2589,6 +2606,9 @@
         historyLoading: hist.historyLoading, historyQuery: hist.historyQuery,
         historyResults: hist.historyResults, historySearchLoading: hist.historySearchLoading,
         historySearchFailed: hist.historySearchFailed,
+        // Issue #173: the failed-read branch offers 重试, which re-issues the
+        // same read for the symbol the panel is already showing.
+        historyFailed: hist.historyFailed, loadSymbolHistory: hist.loadSymbolHistory,
         openSymbol: hist.openSymbol, doHistorySearch: hist.doHistorySearch,
         // System universe (read-only)
         systemUniverse: su.systemUniverse, universeLoading: su.universeLoading,

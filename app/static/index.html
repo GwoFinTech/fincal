@@ -461,6 +461,13 @@
           </div>
           <div v-if="historyLoading" class="flex items-center gap-2 text-[12px] text-zinc-500 px-4 py-4"><div class="spinner" style="width:14px;height:14px;"></div> 正在读取…</div>
           <div v-else-if="!historySymbol" class="px-4 py-6 text-[12px] text-zinc-500">先在上方选择一个标的。</div>
+          <!-- Issue #173: 一次被拒绝的读取（422/5xx/断网）不是「这家公司没有财报」。
+               apiFetch 失败返回 null，旧代码把它压成 []，于是空态替服务端下了结论；
+               失败单独一个分支，只有 200 + 空数组才说「暂无财报历史」。 -->
+          <div v-else-if="historyFailed" class="px-4 py-6 text-[12px]">
+            <p style="color:var(--warning);">读取该标的的财报历史失败，可能是网络或服务暂时不可用。</p>
+            <button type="button" class="ui-btn ui-btn-outline mt-3" style="font-size:12px;padding:4px 12px;" @click="loadSymbolHistory(historySymbol)">重试</button>
+          </div>
           <div v-else-if="!historyPeriods.length" class="px-4 py-6 text-[12px] text-zinc-500">该标的暂无财报历史。</div>
           <div v-else class="overflow-x-auto">
             <table class="w-full watchlist-table text-[12px]">
