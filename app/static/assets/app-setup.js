@@ -350,15 +350,41 @@
       if (anchor) currentDate.value = anchor;
     }
 
+    // Issue #174: 周视图里「周锚点」必须同时是选中日。地址栏的 `date` 取的是
+    // `selectedDay`，右侧面板也按它渲染，而换周只移动 `currentDate`——网格去了
+    // 新的一周，地址栏留在旧的一天，刷新回到旧周，面板还挂着已不在屏幕上的日期
+    // （同屏两个互相矛盾的「当前」）。因此换周 / 「今天」之后把选中日落到新锚点，
+    // 与点击格子同样清空详情与决策；选中日本来就在新的一周里则保留它（看着本周
+    // 点「今天」不该把人从已打开的那天挪走）。
+    function parkWeekSelection() {
+      if (viewMode.value !== 'week') return;
+      const cells = calendarCells.value;
+      if (!cells.length) return;
+      const selectedKey = selectedDay.value && selectedDay.value.date ? localYmd(selectedDay.value.date) : '';
+      if (selectedKey && cells.some(c => localYmd(c.date) === selectedKey)) return;
+      const anchor = currentDate.value;
+      const cell = cells.find(c => sameDay(c.date, anchor)) || cells.find(c => c.isToday) || null;
+      if (!cell) return;
+      selectedEarning.value = null;
+      decision.value = null;
+      selectedDay.value = cell;
+      focusedDate.value = cell.date;
+    }
+
     function prevMonth() {
       const d = currentDate.value;
       currentDate.value = new Date(d.getFullYear(), d.getMonth() - (viewMode.value === 'week' ? 0 : 1), viewMode.value === 'week' ? d.getDate() - 7 : 1);
+      parkWeekSelection();
     }
     function nextMonth() {
       const d = currentDate.value;
       currentDate.value = new Date(d.getFullYear(), d.getMonth() + (viewMode.value === 'week' ? 0 : 1), viewMode.value === 'week' ? d.getDate() + 7 : 1);
+      parkWeekSelection();
     }
-    function goToday() { currentDate.value = new Date(); }
+    function goToday() {
+      currentDate.value = new Date();
+      parkWeekSelection();
+    }
 
     async function selectEarning(e, day, apiFetch) {
       if (day) { selectedDay.value = day; focusedDate.value = day.date; }
@@ -461,6 +487,9 @@
       currentDate.value = viewMode.value === 'week'
         ? next
         : new Date(next.getFullYear(), next.getMonth(), 1);
+      // Issue #174: 在周视图里方向键越过本周就是换周，选中日必须一起走——否则
+      // 地址栏（`date` 取选中日）与右侧面板留在旧的一周。月视图由它自行跳过。
+      parkWeekSelection();
       focusCellDom(next);
       return true;
     }
@@ -478,6 +507,8 @@
       currentDate.value = viewMode.value === 'week'
         ? next
         : new Date(next.getFullYear(), next.getMonth(), 1);
+      // Issue #174: PageUp/PageDown 在周视图里同样跨周，选中日一起走（月视图跳过）。
+      parkWeekSelection();
       focusCellDom(next);
       return true;
     }
@@ -2358,6 +2389,15 @@
       // (Issue #138) — changes neither, so it must not refetch the window nor
       // push a second, identical history entry.
       const anchorMonth = computed(() => url.monthKey(cal.currentDate.value));
+      // Issue #174: 周视图里换周时 `anchorMonth` 和 `date`（取选中日）都可能
+      // 不变——于是既不写地址栏也不进历史。周是导航单位，与翻月同类，所以单独
+      // 盯着「正在显示的那一周」（以周日为首日，与网格同源）：同周内挪锚点
+      // （点「今天」而本来就在本周）不动，跨周才 push。
+      const weekWindowKey = computed(() => {
+        if (cal.viewMode.value !== 'week') return '';
+        const d = cal.currentDate.value;
+        return localYmd(new Date(d.getFullYear(), d.getMonth(), d.getDate() - d.getDay()));
+      });
       // A tab or month change is a step the reader may want to undo, so it pushes;
       // selecting a day is a click-through inside the same view, so it replaces —
       // otherwise every cell tap would need its own 后退 press. A `popstate`
@@ -2370,6 +2410,13 @@
       // 会一起触发；`pushUrl` 对「与地址栏相同」的 push 不再写一遍，所以一次点击
       // 只留下一个历史步。
       watch(() => cal.viewMode.value, () => {
+        if (!restoringFromHistory) url.pushUrl(currentUrlState());
+      });
+      // Issue #174: 换周（含「今天」）也 push，且必须排在下面的选中日 watcher
+      // *之前*——两者在同一次点击里都变，选中日的写入是 replace，先 push 后
+      // replace 同一个 URL 只留下一步历史；反过来，replace 会先把地址栏盖成
+      // 新的，push 的去重便当成「没有变化」而跳过，后退就回不到上一周。
+      watch(weekWindowKey, () => {
         if (!restoringFromHistory) url.pushUrl(currentUrlState());
       });
       // Issue #142: 「只看自选」 replaces the whole grid batch, which is exactly as
