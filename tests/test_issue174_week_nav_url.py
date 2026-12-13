@@ -98,7 +98,14 @@ straggler.selectCell(cellFor(straggler, '2026-11-11'));
 straggler.goToday();
 const today = {
   selected: selectedKey(straggler), anchor: localYmd(straggler.currentDate.value),
-  today: todayKey, contains_today: span(straggler).includes(todayKey),
+  today: todayKey,
+  // `span()` is the first and last cell only, so `span(...).includes(todayKey)`
+  // held for exactly two weekdays: it passed on the Sunday this probe was written
+  // (#174, 2026-12-13) and went red on Monday 2026-12-14 with grid and address
+  // bar both correct (selected/anchor/panel_in_grid all passed). The property is
+  // "the rendered week contains today", so ask the cells, and carry them so a
+  // failure prints the week instead of a bare False.
+  cells: keysOf(straggler), contains_today: contains(straggler, todayKey),
   panel_in_grid: contains(straggler, selectedKey(straggler)),
 };
 
@@ -295,7 +302,10 @@ async function back(page) {
   await nextTick();
   out.today = {
     query: straggler.query(), selected: selectedKey(straggler.cal), today: todayKey,
-    contains_today: span(straggler.cal).includes(todayKey), pushes: straggler.pushes(),
+    // Same correction as probe A: `span()` is only the first/last cell, so this
+    // held for Sunday and Saturday alone. The week has to contain today.
+    cells: keysOf(straggler.cal), contains_today: contains(straggler.cal, todayKey),
+    pushes: straggler.pushes(),
   };
 
   // 已经在这一周：不跳走、也不写一次多余的历史步。
@@ -383,6 +393,9 @@ class WeekStepSelectionTests(TestCase):
         today = self.out["today"]
         self.assertEqual(today["selected"], today["today"])
         self.assertTrue(today["contains_today"])
+        self.assertEqual(len(today["cells"]), 7, "周视图渲染 7 格")
+        self.assertIn(today["today"], today["cells"],
+                      f"「今天」之后网格里得真的有今天：{today['cells']}")
         self.assertTrue(today["panel_in_grid"])
 
     def test_today_inside_the_rendered_week_keeps_the_open_day(self):
@@ -469,6 +482,9 @@ class WeekStepAddressBarTests(TestCase):
         today = self.out["today"]
         self.assertEqual(today["query"]["date"], today["today"])
         self.assertTrue(today["contains_today"])
+        self.assertEqual(len(today["cells"]), 7, "周视图渲染 7 格")
+        self.assertIn(today["today"], today["cells"],
+                      f"地址栏说回到了今天，网格里也得有今天：{today['cells']}")
         self.assertEqual(today["pushes"], 1)
 
     def test_today_inside_this_week_writes_nothing(self):
