@@ -89,6 +89,17 @@
     .watchlist-row:hover { border-color: var(--border-light); background: var(--surface-raised); }
     @media (pointer: coarse) {
       .app-tab, .watchlist-remove { min-height: 44px; }
+      /* Issue #175: the calendar toolbar is the most-used row on a phone — the
+         month arrows are the single smallest tap target on the page (26x36
+         measured at 390x844) and sit right next to the 今天 button, so a
+         near-miss jumps back to today instead of turning the page. The 44px
+         standard is already this product's answer for `.app-tab`; here it is
+         scoped to `.cal-toolbar` (0,2,0 beats the base 0,1,0 rules regardless
+         of block order) instead of widened to a global `.ui-btn`, which would
+         push the 40px header row's buttons to 44 and break it. Height alone
+         cannot fix a narrow icon button, so the arrows get a min-width too. */
+      .cal-toolbar .ui-btn, .cal-toolbar .tab-active, .cal-toolbar .tab-inactive { min-height: 44px; }
+      .cal-toolbar .cal-nav { min-width: 44px; }
     }
 
     /* ── shadcn/ui-compatible primitives (single-file deployment) ── */
@@ -322,18 +333,18 @@
     </nav>
 
     <!-- Calendar controls: month/week is deliberately scoped to the calendar tab. -->
-    <div v-if="appTab === 'calendar'" class="max-w-[1600px] mx-auto px-4 py-3 flex flex-wrap items-center gap-2">
+    <div v-if="appTab === 'calendar'" class="cal-toolbar max-w-[1600px] mx-auto px-4 py-3 flex flex-wrap items-center gap-2">
       <div class="flex border-b" style="border-color:var(--border);">
         <button @click="setViewMode('month')" :class="viewMode==='month' ? 'tab-active' : 'tab-inactive'" class="pb-1.5 px-2.5 text-[13px] font-medium transition">月</button>
         <button @click="setViewMode('week')" :class="viewMode==='week' ? 'tab-active' : 'tab-inactive'" class="pb-1.5 px-2.5 text-[13px] font-medium transition">周</button>
       </div>
 
       <div class="flex items-center gap-1.5">
-        <button @click="prevMonth" class="ui-btn ui-btn-ghost" style="padding:4px;">
+        <button @click="prevMonth" class="cal-nav ui-btn ui-btn-ghost" style="padding:4px;">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
         </button>
         <span class="text-[13px] font-medium text-zinc-300 min-w-[120px] text-center">{{ calendarRangeLabel }}</span>
-        <button @click="nextMonth" class="ui-btn ui-btn-ghost" style="padding:4px;">
+        <button @click="nextMonth" class="cal-nav ui-btn ui-btn-ghost" style="padding:4px;">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7"/></svg>
         </button>
         <button @click="goToday" class="ui-btn ui-btn-outline" style="padding:3px 8px;font-size:11px;">今天</button>
