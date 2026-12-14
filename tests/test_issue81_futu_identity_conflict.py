@@ -89,7 +89,7 @@ def _futu_row(symbol, market, report_date, fiscal_year, fiscal_quarter,
 #: One Longbridge batch tuple (the layout ``sync_earnings.flush_batch`` expects).
 def _lb_row(symbol, market, company_name, report_date, fiscal_year, fiscal_quarter):
     return (symbol, market, company_name, report_date, "Q", fiscal_year, fiscal_quarter,
-            None, None, None, None, "after", None, None, "unknown", "unknown")
+            None, None, None, None, "after", None, None, "unknown", "unknown", None, None)
 
 
 class _FakeCursor:

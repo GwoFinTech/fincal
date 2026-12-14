@@ -111,7 +111,7 @@ def test_different_dates_stay_separate():
 def _batch_row(report_type, quarter=2, symbol="0090.HK"):
     """A raw sync tuple in the batch layout ``flush_batch`` uses."""
     return (symbol, "HK", "Test Ltd", "2026-08-28", report_type, 2026, quarter,
-            0.9, 1.0, 90.0, 100.0, "after", "HKD", "HKD", "unknown", "unknown")
+            0.9, 1.0, 90.0, 100.0, "after", "HKD", "HKD", "unknown", "unknown", None, None)
 
 
 def test_an_incoming_disclosure_is_dropped_when_the_batch_has_the_release():

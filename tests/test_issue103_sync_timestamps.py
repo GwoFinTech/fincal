@@ -91,7 +91,8 @@ def _row(**overrides) -> tuple:
                   fiscal_identity_source="provider", eps_estimate=1.05, eps_actual=None,
                   revenue_estimate=11.3, revenue_actual=None, before_after="after",
                   estimate_currency="USD", actual_currency=None,
-                  estimate_basis="unknown", actual_basis="unknown")
+                  estimate_basis="unknown", actual_basis="unknown",
+                  estimate_eps_yoy=None, estimate_revenue_yoy=None)
     values.update(overrides)
     return tuple(values[column] for column in sync_earnings._BATCH_VALUE_COLUMNS)
 
@@ -229,6 +230,8 @@ CREATE TEMP TABLE earnings (
     eps_actual NUMERIC,
     revenue_estimate NUMERIC,
     revenue_actual NUMERIC,
+    estimate_eps_yoy NUMERIC,
+    estimate_revenue_yoy NUMERIC,
     before_after TEXT,
     updated_at TIMESTAMPTZ DEFAULT NOW(),
     is_predicted BOOLEAN DEFAULT FALSE,

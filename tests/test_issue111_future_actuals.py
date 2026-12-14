@@ -107,7 +107,8 @@ def _lb_row(**overrides) -> tuple:
                   revenue_estimate=847280367.0, revenue_actual=1369164371.0,
                   before_after="after", estimate_currency="USD",
                   actual_currency="USD", estimate_basis="unknown",
-                  actual_basis="unknown")
+                  actual_basis="unknown",
+                  estimate_eps_yoy=None, estimate_revenue_yoy=None)
     values.update(overrides)
     return tuple(values[column] for column in sync_earnings._BATCH_VALUE_COLUMNS)
 

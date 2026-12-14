@@ -165,6 +165,7 @@ def test_export_csv_headers_include_provenance_and_consensus():
         "fiscal_identity_source": "provider",
         "before_after": "after", "eps_estimate": None, "eps_actual": 1.45,
         "revenue_estimate": None, "revenue_actual": 95000,
+        "estimate_eps_yoy": None, "estimate_revenue_yoy": None,
         "is_predicted": False,
         "date_source": "futu", "date_status": "reported",
         "estimate_source": "longbridge", "estimate_as_of": None,

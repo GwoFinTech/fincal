@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 SYNC_EARNINGS = ROOT / "scripts" / "sync_earnings.py"
 
-INSERT_WIDTH = 16
+INSERT_WIDTH = 18
 
 
 def _load_sync_earnings():
@@ -42,6 +42,7 @@ def _row(symbol: str, quarter: int = 2):
         2026, quarter,
         1.0, 1.2, 100.0, 110.0, "after",
         "USD", "USD", "unknown", "unknown",
+        None, None,
     ]
     assert len(row) == INSERT_WIDTH
     return tuple(row)

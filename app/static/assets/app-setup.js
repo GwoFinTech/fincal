@@ -1689,6 +1689,22 @@
       const pair = epsPair(e);
       return pair ? pair.estimate : (e ? e.eps_estimate : null);
     }
+    // Issue #176: the provider's own estimate YoY ratios, stored from the
+    // calendar event (estimate_eps_yoy / estimate_revenue_yoy).  Same ratio
+    // scale as fmtPct/signedPct (8.797 -> +879.7%); NULL or an unusable value
+    // stays null so the cell keeps printing 「—」.  Only EPS and revenue are
+    // offered by the provider — EBIT/net income have no estimate YoY.
+    function estimateYoyValue(value) {
+      if (value == null || value === '') return null;
+      const n = Number(value);
+      return Number.isFinite(n) ? n : null;
+    }
+    function revenueEstimateYoy(e) {
+      return e ? estimateYoyValue(e.estimate_revenue_yoy) : null;
+    }
+    function epsEstimateYoy(e) {
+      return e ? estimateYoyValue(e.estimate_eps_yoy) : null;
+    }
     function epsActual(e) {
       const pair = epsPair(e);
       return pair ? pair.actual : (e ? e.eps_actual : null);
@@ -2078,6 +2094,7 @@
     return {
       epsSurplus, epsSurplusClass, revSurplus, revSurplusClass,
       epsPair, epsPairNote, epsEstimate, epsActual,
+      epsEstimateYoy, revenueEstimateYoy,
       revenuePair, revenuePairNote, revenueEstimate, revenueActual,
       ebitPair, ebitPairNote, ebitEstimate, ebitActual, ebitSurplus,
       netIncomePair, netIncomePairNote, netIncomeEstimate, netIncomeActual,

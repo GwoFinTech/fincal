@@ -720,6 +720,8 @@ EXPORT_FALLBACK_FIELDS: tuple[str, ...] = (
     "eps_pair_analysts", "eps_pair_source",
     "revenue_pair_estimate", "revenue_pair_actual", "revenue_pair_currency",
     "revenue_pair_analysts", "revenue_pair_source",
+    # Issue #176: provider's own estimate YoY ratios, part of EarningItem.
+    "estimate_eps_yoy", "estimate_revenue_yoy",
 )
 
 

@@ -413,7 +413,7 @@ def sync_earnings_tuple(estimate_currency=None, actual_currency=None, eps_actual
     """One Longbridge batch tuple in the current layout (see ``flush_batch``)."""
     return ("KTOS", "US", "Kratos", "2026-08-04", "Q", 2026, 2, "provider",
             eps_estimate, eps_actual, None, None, "after",
-            estimate_currency, actual_currency, "unknown", "unknown")
+            estimate_currency, actual_currency, "unknown", "unknown", None, None)
 
 
 class _FakeFutuContext:

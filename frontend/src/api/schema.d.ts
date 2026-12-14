@@ -815,6 +815,8 @@ export interface components {
             fiscal_year?: number | null;
             /** Fiscal Quarter */
             fiscal_quarter?: number | null;
+            /** Fiscal Identity Source */
+            fiscal_identity_source?: string | null;
             /** Before After */
             before_after?: string | null;
             /** Eps Estimate */
@@ -825,6 +827,10 @@ export interface components {
             revenue_estimate?: number | null;
             /** Revenue Actual */
             revenue_actual?: number | null;
+            /** Estimate Eps Yoy */
+            estimate_eps_yoy?: number | null;
+            /** Estimate Revenue Yoy */
+            estimate_revenue_yoy?: number | null;
             /**
              * Is Predicted
              * @default false

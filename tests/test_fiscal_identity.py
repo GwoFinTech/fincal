@@ -425,7 +425,7 @@ def lb_batch_row(symbol, market, company_name, report_date, fiscal_year, fiscal_
     """
     return (symbol, market, company_name, report_date, "Q", fiscal_year, fiscal_quarter,
             eps_estimate, eps_actual, revenue_estimate, revenue_actual, before_after,
-            estimate_currency, actual_currency, "unknown", "unknown")
+            estimate_currency, actual_currency, "unknown", "unknown", None, None)
 
 
 #: The production collision: Longbridge reports QBIEY FY2026 Q1 on 2026-08-13,

@@ -559,6 +559,11 @@ def init_db():
             ("estimate_source", "TEXT"), ("estimate_as_of", "TIMESTAMPTZ"), ("estimate_currency", "TEXT"),
             ("estimate_basis", "TEXT"), ("actual_source", "TEXT"), ("actual_as_of", "TIMESTAMPTZ"),
             ("actual_currency", "TEXT"), ("actual_basis", "TEXT"),
+            # Issue #176: the provider's own estimate year-over-year ratios
+            # (``estimate_eps_yoy`` / ``estimate_revenue_yoy``).  They arrived in
+            # every calendar event's ``data_kv`` but had no column, so the panel's
+            # 「预期值 / 同比」 promise could only print 「—」.
+            ("estimate_eps_yoy", "NUMERIC"), ("estimate_revenue_yoy", "NUMERIC"),
         ):
             cur.execute(f"ALTER TABLE earnings ADD COLUMN IF NOT EXISTS {column} {definition}")
         # Issue #168: the enum lives in ``fiscal.IDENTITY_SOURCES``; the constraint

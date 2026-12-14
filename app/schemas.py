@@ -110,6 +110,11 @@ class EarningItem(BaseModel):
     eps_actual: float | None = None
     revenue_estimate: float | None = None
     revenue_actual: float | None = None
+    # Issue #176: the provider's own estimate YoY ratios (not percentages: 8.797
+    # is +879.7%).  Declared here because ``response_model`` silently drops
+    # undeclared fields; NULL keeps the panel's previous 「—」.
+    estimate_eps_yoy: float | None = None
+    estimate_revenue_yoy: float | None = None
     is_predicted: bool = False
     date_source: str | None = None
     date_status: str | None = None

@@ -102,7 +102,7 @@ def _lb_row(report_date, report_type, fiscal_year=2025, fiscal_quarter=4,
     """Longbridge batch tuple in ``sync_earnings.flush_batch`` layout."""
     return ("DEA", "US", "Deere & Co", report_date, report_type, fiscal_year, fiscal_quarter,
             eps_estimate, eps_actual, revenue_estimate, revenue_actual,
-            "after", None, None, "estimate", "actual")
+            "after", None, None, "estimate", "actual", None, None)
 
 
 # ── report type: period_type → stored value ─────────────────────────────────

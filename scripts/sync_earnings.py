@@ -83,6 +83,7 @@ BATCH_SIZE = 200
 _REVISION_COLUMNS = (
     "company_name", "fiscal_year", "fiscal_quarter",
     "eps_estimate", "eps_actual", "revenue_estimate", "revenue_actual",
+    "estimate_eps_yoy", "estimate_revenue_yoy",
     "before_after", "estimate_currency", "actual_currency",
     "estimate_basis", "actual_basis", "is_predicted",
 )
@@ -91,6 +92,7 @@ _REVISION_COLUMNS = (
 #: so each side follows only its own values and labels.
 _ESTIMATE_STAMP_COLUMNS = (
     "eps_estimate", "revenue_estimate", "estimate_currency", "estimate_basis",
+    "estimate_eps_yoy", "estimate_revenue_yoy",
 )
 _ACTUAL_STAMP_COLUMNS = (
     "eps_actual", "revenue_actual", "actual_currency", "actual_basis",
@@ -112,6 +114,10 @@ _LONGBRIDGE_UPSERT: dict[str, str] = {
     "eps_actual": "COALESCE(EXCLUDED.eps_actual, earnings.eps_actual)",
     "revenue_estimate": "COALESCE(EXCLUDED.revenue_estimate, earnings.revenue_estimate)",
     "revenue_actual": "COALESCE(EXCLUDED.revenue_actual, earnings.revenue_actual)",
+    # Issue #176: additive like the values above — a re-delivery without the
+    # ratio must not erase one already stored.
+    "estimate_eps_yoy": "COALESCE(EXCLUDED.estimate_eps_yoy, earnings.estimate_eps_yoy)",
+    "estimate_revenue_yoy": "COALESCE(EXCLUDED.estimate_revenue_yoy, earnings.estimate_revenue_yoy)",
     "before_after": "COALESCE(EXCLUDED.before_after, earnings.before_after)",
     # Issue #61 / #89: a label is evidence, so it is never wiped and never
     # downgraded.  It is written when the row carries none (or only the
@@ -178,6 +184,9 @@ _BATCH_VALUE_CASTS = {
     "revenue_estimate": "numeric", "revenue_actual": "numeric",
     "before_after": "text", "estimate_currency": "text",
     "actual_currency": "text", "estimate_basis": "text", "actual_basis": "text",
+    # Issue #176: appended at the end so the existing tuple indices (used by
+    # ``fiscal`` helpers) do not move.
+    "estimate_eps_yoy": "numeric", "estimate_revenue_yoy": "numeric",
 }
 #: Clear the actual figures an event explicitly withdrew (Issue #111).  Runs before
 #: the provenance UPDATE of the same batch, so ``date_status`` is recomputed from
@@ -489,7 +498,26 @@ def extract_kv(data_kv: list[dict]) -> dict:
             result["revenue_estimate"] = val
         elif t == "actual_revenue":
             result["revenue_actual"] = val
+        elif t == "estimate_eps_yoy":
+            # Issue #176: ratios (``8.797`` = +879.7%), negatives are meaningful
+            # and ``--`` is missing.  Unlike the absolute figures above, a real
+            # ``0`` growth must stay 0 rather than be read as missing.
+            result[t] = _parse_yoy(raw)
+        elif t == "estimate_revenue_yoy":
+            result[t] = _parse_yoy(raw)
     return result
+
+
+def _parse_yoy(raw) -> float | None:
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    if text in ("", "--"):
+        return None
+    try:
+        return float(text)
+    except (ValueError, TypeError):
+        return None
 
 
 def extract_retractions(data_kv: list[dict]) -> dict:
@@ -1041,11 +1069,13 @@ def flush_batch(cur, rows: list[tuple]) -> FlushStats:
            fiscal_year, fiscal_quarter, fiscal_identity_source,
            eps_estimate, eps_actual, revenue_estimate, revenue_actual, before_after,
            estimate_currency, actual_currency, estimate_basis, actual_basis,
+           estimate_eps_yoy, estimate_revenue_yoy,
            estimate_as_of, actual_as_of)
         SELECT {selected},
                -- A first write *is* when the number was first seen; the conflict
                -- branch below only moves these when the number changes.
                CASE WHEN v.eps_estimate IS NOT NULL OR v.revenue_estimate IS NOT NULL
+                         OR v.estimate_eps_yoy IS NOT NULL OR v.estimate_revenue_yoy IS NOT NULL
                     THEN NOW() END,
                CASE WHEN v.eps_actual IS NOT NULL OR v.revenue_actual IS NOT NULL
                     THEN NOW() END
@@ -1402,6 +1432,9 @@ def sync_earnings(run_id: int, stats: SyncStats | None = None, *,
                     currency if (kv.get("eps_actual") is not None or kv.get("revenue_actual") is not None) else None,
                     UNKNOWN_ATTRIBUTION,
                     UNKNOWN_ATTRIBUTION,
+                    # Issue #176: provider's own estimate YoY ratios.  Appended at
+                    # the end so every positional field above keeps its index.
+                    kv.get("estimate_eps_yoy"), kv.get("estimate_revenue_yoy"),
                 ))
                 run_stats.fetched += 1
 

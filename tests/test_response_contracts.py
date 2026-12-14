@@ -179,6 +179,7 @@ def _full_row() -> dict:
         "before_after": "after",
         "eps_estimate": 1.89, "eps_actual": 2.03,
         "revenue_estimate": 90000.0, "revenue_actual": 95000.0,
+        "estimate_eps_yoy": 0.093, "estimate_revenue_yoy": 0.042,
         "is_predicted": False,
         "date_source": "futu", "date_status": "reported",
         "estimate_source": "longbridge", "estimate_as_of": "2026-07-20T08:03:13+08:00",
