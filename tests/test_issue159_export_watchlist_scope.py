@@ -158,15 +158,25 @@ def _csv_header(resp) -> list[str]:
 
 # ── 后端：作用域 ────────────────────────────────────────────────────────
 
-def test_default_export_still_reads_the_universe(client, world):
+def test_default_export_reads_the_universe_plus_my_watchlist(client, world):
+    """Issue #177: the default export is the calendar's default scope.
+
+    #159 kept the default export from narrowing to the watchlist; #177 pins
+    the other half of the same contract from #72: the scope is the system
+    universe ∪ the caller's watchlist, so a symbol of mine outside the
+    universe is on screen and in the file.
+    """
     resp = client.get("/api/export?start=2026-11-01&end=2026-11-30&format=json")
     assert resp.status_code == 200
     assert world.calls == [{
         "symbols": ["AAPL", "MSFT", "0700.HK"], "markets": ["US", "HK"],
         "start": "2026-11-01", "end": "2026-11-30",
     }]
-    # The caller has a watchlist; without the flag it must not narrow the file.
-    assert world.watchlist_reads() == []
+    # The caller has a watchlist; the default export merges it into the
+    # universe exactly once (its symbols are already in the universe here).
+    reads = world.watchlist_reads()
+    assert len(reads) == 1 and reads[0][1] == (7,)
+    assert [r["symbol"] for r in resp.json()] == ["AAPL", "MSFT", "0700.HK"]
 
 
 def test_watchlist_scope_exports_only_my_symbols(client, world):

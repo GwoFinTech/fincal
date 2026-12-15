@@ -243,6 +243,31 @@ def _watchlist_scope(user_id: int, *, context: str) -> tuple[list[str], list[str
     return symbols, markets
 
 
+def _default_scope(user_id: int, *, context: str) -> tuple[list[str], list[str]]:
+    """The default calendar/export scope: system universe ∪ caller's watchlist.
+
+    One definition serves `/api/earnings` (default view) and `/api/export`
+    (default export), so the file a reader downloads holds the same symbols
+    as the grid on screen (Issue #72 / #159 / #177). The universe keeps a
+    stable order (``dict.fromkeys``), watchlist symbols already in the
+    universe are not repeated, and unservable stored rows are skipped, never
+    raised (Issue #108).
+    """
+    from ..universe import popular_stocks
+
+    universe_us, universe_hk = popular_stocks()
+    symbols = list(dict.fromkeys([*universe_us, *universe_hk]))
+    markets = ["US", "HK"]
+    mine_symbols, mine_markets = _watchlist_scope(user_id, context=context)
+    for symbol in mine_symbols:
+        if symbol not in symbols:
+            symbols.append(symbol)
+    for market in mine_markets:
+        if market not in markets:
+            markets.append(market)
+    return symbols, markets
+
+
 @router.get("/earnings", response_model=list[EarningItem])
 def api_earnings(
     start: date | None = None,
@@ -253,7 +278,6 @@ def api_earnings(
 ):
     """Get earnings calendar data with layer cache (Issue #7)."""
     from ..earnings import fetch_earnings_from_db
-    from ..universe import popular_stocks
 
     fincal_user = ensure_user(user["id"], user["email"], user["name"])
 
@@ -307,21 +331,9 @@ def api_earnings(
         return fetch_earnings_from_db(symbols=symbols, markets=markets, start=start, end=end)
     else:
         def _fetch():
-            universe_us, universe_hk = popular_stocks()
-            all_symbols = list(set(universe_us + universe_hk))
-            all_markets = ["US", "HK"]
-            with db.db_cursor() as cur:
-                cur.execute(
-                    "SELECT symbol, market FROM watchlist WHERE user_id = %s",
-                    (fincal_user["id"],),
-                )
-                for norm, mkt in resolve_stored_rows(
-                    cur.fetchall(), context="GET /api/earnings"
-                ):
-                    if norm not in all_symbols:
-                        all_symbols.append(norm)
-                    if mkt not in all_markets:
-                        all_markets.append(mkt)
+            all_symbols, all_markets = _default_scope(
+                fincal_user["id"], context="GET /api/earnings"
+            )
             return fetch_earnings_from_db(symbols=all_symbols, markets=all_markets, start=start, end=end)
 
         data, entry = _earnings_cache.get_or_refresh(cache_key, _fetch, ttl=120.0)
@@ -742,14 +754,19 @@ def api_export(
     Content-Type below now follows the branch that actually ran.
 
     Issue #159: the export ignored the calendar's scope, so with 「只看自选」 on
-    the screen showed 9 rows and the file held the whole 53-row universe. The
-    `watchlistOnly` flag now routes through the same watchlist read as
+    the screen showed 9 rows and the file held the whole 53-row universe.
+    The `watchlistOnly` flag now routes through the same watchlist read as
     `/api/earnings`; it is a real boolean parameter, so a typo is a 422 instead
     of another silent universe-wide download. An empty watchlist exports the
     header-only file that was asked for — it never falls back to the universe.
+
+    Issue #177: the default (toggle off) branch now reads the shared
+    ``_default_scope`` — system universe ∪ the caller's own watchlist — the
+    same symbol set `/api/earnings` uses for the default view. Previously a
+    watchlist symbol outside the 118-symbol universe (e.g. GOOGL) was on
+    screen but missing from the CSV/JSON.
     """
     from ..earnings import fetch_earnings_from_db
-    from ..universe import popular_stocks
     from fastapi.responses import StreamingResponse
     import csv, io, json as json_mod
 
@@ -766,9 +783,9 @@ def api_export(
             if symbols else []
         )
     else:
-        universe_us, universe_hk = popular_stocks()
-        symbols = universe_us + universe_hk
-        markets = ["US", "HK"]
+        symbols, markets = _default_scope(
+            fincal_user["id"], context="GET /api/export"
+        )
         data = fetch_earnings_from_db(symbols=symbols, markets=markets, start=start, end=end)
 
     if format == "json":
